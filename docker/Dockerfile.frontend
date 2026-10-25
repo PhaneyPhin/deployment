@@ -1,0 +1,96 @@
+# =============================================================================
+# Multi-stage Production Dockerfile: Next.js 15 Standalone (Node 24 LTS)
+# Target Architecture: x86_64 / arm64 Linux Containers
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Stage 1: Base Environment with pnpm
+# -----------------------------------------------------------------------------
+FROM node:24-alpine AS base
+
+WORKDIR /app
+
+# Install libc6-compat for compatibility on Alpine
+RUN apk add --no-cache libc6-compat
+
+# Install pnpm 10
+RUN npm install -g pnpm@10.12.4
+
+# -----------------------------------------------------------------------------
+# Stage 2: Dependencies
+# -----------------------------------------------------------------------------
+FROM base AS deps
+
+WORKDIR /app
+
+# Copy dependency manifests
+COPY package.json pnpm-lock.yaml ./
+
+# Install dependencies using frozen lockfile
+RUN pnpm install --frozen-lockfile
+
+# -----------------------------------------------------------------------------
+# Stage 3: Builder
+# -----------------------------------------------------------------------------
+FROM base AS builder
+
+WORKDIR /app
+
+# Copy node_modules from deps stage
+COPY --from=deps /app/node_modules ./node_modules
+
+# Copy application source
+COPY . .
+
+# Build-time public variables (injected at docker build)
+ARG NEXT_PUBLIC_APP_URL="https://dev.aitheab.com"
+ARG NEXT_PUBLIC_API_URL="https://dev.aitheab.com/api/v1"
+ARG NEXT_PUBLIC_MEDIA_URL="https://cdn.wecard.app"
+ARG NEXT_PUBLIC_FACEBOOK_APP_ID="28772806065713019"
+ARG NEXT_PUBLIC_TELEGRAM_BOT_USERNAME="digital_invitation_bot"
+
+# Set build-time environment variables
+ENV NEXT_TELEMETRY_DISABLED=1 \
+    NODE_ENV=production \
+    NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL \
+    NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
+    NEXT_PUBLIC_MEDIA_URL=$NEXT_PUBLIC_MEDIA_URL \
+    NEXT_PUBLIC_FACEBOOK_APP_ID=$NEXT_PUBLIC_FACEBOOK_APP_ID \
+    NEXT_PUBLIC_TELEGRAM_BOT_USERNAME=$NEXT_PUBLIC_TELEGRAM_BOT_USERNAME
+
+# Compile Next.js with standalone output
+RUN pnpm build
+
+# -----------------------------------------------------------------------------
+# Stage 4: Production Runner
+# -----------------------------------------------------------------------------
+FROM node:24-alpine AS runner
+
+WORKDIR /app
+
+# Install curl for container health check
+RUN apk add --no-cache curl
+
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME="0.0.0.0"
+
+# Create secure unprivileged system user
+RUN addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 nextjs
+
+# Copy static assets and standalone bundle
+COPY --from=builder /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+
+USER nextjs
+
+EXPOSE 3000
+
+# Container liveness check
+HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -f http://localhost:3000/ || exit 1
+
+CMD ["node", "server.js"]

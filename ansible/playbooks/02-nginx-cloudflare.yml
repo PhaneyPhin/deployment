@@ -1,0 +1,14 @@
+---
+# =============================================================================
+# Playbook 02: Nginx Gateway Setup & Cloudflare Real-IP / SSL Configuration
+# Target Hosts: dev
+# =============================================================================
+
+- name: Nginx Reverse Proxy & Cloudflare SSL Setup
+  hosts: dev
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: nginx_cloudflare
+      tags: [nginx]

@@ -1,0 +1,173 @@
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 16 Database
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: wecard-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-wecard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wecard_secure_password_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-wecard_db}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - wecard-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wecard} -d ${POSTGRES_DB:-wecard_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Redis 7 In-Memory Cache & Message Broker
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: wecard-redis
+    restart: unless-stopped
+    command: >
+      sh -c 'if [ -n "$REDIS_PASSWORD" ]; then
+               redis-server --requirepass "$REDIS_PASSWORD" --appendonly yes;
+             else
+               redis-server --appendonly yes;
+             fi'
+    ports:
+      - "127.0.0.1:6379:6379"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    volumes:
+      - redis_data:/data
+    networks:
+      - wecard-network
+    healthcheck:
+      test: >
+        sh -c 'if [ -n "$REDIS_PASSWORD" ]; then
+                 redis-cli -a "$REDIS_PASSWORD" ping | grep PONG;
+               else
+                 redis-cli ping | grep PONG;
+               fi'
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # ---------------------------------------------------------------------------
+  # Backend: NestJS 11 + Prisma ORM
+  # ---------------------------------------------------------------------------
+  backend:
+    build:
+      context: ../../implementation/backend
+      dockerfile: Dockerfile
+    image: wecard-backend:latest
+    container_name: wecard-backend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      API_PREFIX: api/v1
+      DOMAIN: ${DOMAIN:-dev.aitheab.com}
+      CORS_ORIGIN: https://${DOMAIN:-dev.aitheab.com},http://localhost:3000
+      DATABASE_URL: ${DATABASE_URL}
+      DIRECT_URL: ${DIRECT_URL:-${DATABASE_URL}}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: 0
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-wecard_jwt_access_secret_production_key_32chars}
+      JWT_ACCESS_EXPIRES_IN: 900s
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-wecard_jwt_refresh_secret_production_key_32chars}
+      JWT_REFRESH_EXPIRES_IN: 30d
+      COOKIE_SECRET: ${COOKIE_SECRET:-wecard_cookie_secret_minimum_32_characters}
+      ARGON2_PEPPER: ${ARGON2_PEPPER:-wecard_argon2_pepper_secret_dev}
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-wecard-media}
+      R2_PUBLIC_URL: ${R2_PUBLIC_URL:-https://cdn.wecard.app}
+      BAKONG_API_URL: ${BAKONG_API_URL:-https://api-bakong.nbc.gov.kh}
+      BAKONG_MERCHANT_ID: ${BAKONG_MERCHANT_ID:-WECARD_MERCHANT}
+      BAKONG_MERCHANT_NAME: ${BAKONG_MERCHANT_NAME:-WECARD PLATFORM}
+      BAKONG_ACQUIRING_BANK: ${BAKONG_ACQUIRING_BANK:-ABA Bank}
+      BAKONG_WEBHOOK_SECRET: ${BAKONG_WEBHOOK_SECRET:-bakong_webhook_dev_secret}
+      FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-28772806065713019}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-67a4787630b19cd108cc73fa722d2f4b}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-8948643700:AAGC8nWV5TQ-ETXX0-enzKaQ2esdwqM--6Y}
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-digital_invitation_bot}
+      THROTTLE_TTL: 60
+      THROTTLE_LIMIT: 120
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - wecard-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+  # ---------------------------------------------------------------------------
+  # Frontend: Next.js 15 Standalone
+  # ---------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ../../implementation/frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_URL: https://${DOMAIN:-dev.aitheab.com}
+        NEXT_PUBLIC_API_URL: https://${DOMAIN:-dev.aitheab.com}/api/v1
+        NEXT_PUBLIC_MEDIA_URL: ${R2_PUBLIC_URL:-https://cdn.wecard.app}
+        NEXT_PUBLIC_FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-28772806065713019}
+        NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-digital_invitation_bot}
+    image: wecard-frontend:latest
+    container_name: wecard-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: "0.0.0.0"
+      NEXT_PUBLIC_APP_URL: https://${DOMAIN:-dev.aitheab.com}
+      NEXT_PUBLIC_API_URL: https://${DOMAIN:-dev.aitheab.com}/api/v1
+      NEXT_PUBLIC_MEDIA_URL: ${R2_PUBLIC_URL:-https://cdn.wecard.app}
+      NEXT_PUBLIC_FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-28772806065713019}
+      NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-digital_invitation_bot}
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - wecard-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+# -----------------------------------------------------------------------------
+# Isolated Bridge Network
+# -----------------------------------------------------------------------------
+networks:
+  wecard-network:
+    driver: bridge
+
+# -----------------------------------------------------------------------------
+# Persistent Volumes
+# -----------------------------------------------------------------------------
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local

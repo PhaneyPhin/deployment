@@ -1,0 +1,5 @@
+---
+- name: restart docker containers
+  ansible.builtin.command:
+    cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env restart
+    chdir: "{{ app_dir }}"

@@ -1,0 +1,63 @@
+# =============================================================================
+# Multi-stage Production Dockerfile: NestJS 11 + Prisma ORM (Node 24 LTS)
+# Target Architecture: x86_64 / arm64 Linux Containers
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Stage 1: Build & Dependencies
+# -----------------------------------------------------------------------------
+FROM node:24-alpine AS builder
+
+WORKDIR /app
+
+# Install native compilation dependencies for Argon2 and OpenSSL for Prisma engine
+RUN apk add --no-cache libc6-compat openssl python3 make g++
+
+# Copy dependency manifests and Prisma schema
+COPY package*.json ./
+COPY prisma ./prisma/
+
+# Clean install all dependencies (postinstall triggers prisma generate)
+RUN npm ci
+
+# Copy configuration and source code
+COPY tsconfig*.json nest-cli.json ./
+COPY src ./src/
+
+# Compile production TypeScript bundle
+RUN npm run build
+
+# Remove development dependencies and regenerate Prisma client for production
+RUN npm prune --omit=dev && \
+    npx prisma generate
+
+# -----------------------------------------------------------------------------
+# Stage 2: Production Runner
+# -----------------------------------------------------------------------------
+FROM node:24-alpine AS runner
+
+WORKDIR /app
+
+# Install runtime libraries (OpenSSL for Prisma query engine, curl for health checks)
+RUN apk add --no-cache libc6-compat openssl curl
+
+# Production environment variables
+ENV NODE_ENV=production \
+    PORT=4000
+
+# Use standard non-root node user provided by the base alpine image
+USER node
+
+# Copy compiled application, pruned production node_modules, and schema
+COPY --chown=node:node --from=builder /app/node_modules ./node_modules
+COPY --chown=node:node --from=builder /app/dist ./dist
+COPY --chown=node:node --from=builder /app/prisma ./prisma
+COPY --chown=node:node --from=builder /app/package.json ./package.json
+
+EXPOSE 4000
+
+# Container liveness and readiness probe
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+  CMD curl -f http://localhost:4000/api/v1/health || exit 1
+
+CMD ["sh", "-c", "if [ -f dist/main.js ]; then exec node dist/main.js; else exec node dist/src/main.js; fi"]

@@ -1,0 +1,16 @@
+---
+# =============================================================================
+# Playbook 01: Base Server Hardening, Security, and Docker Engine Setup
+# Target Hosts: dev
+# =============================================================================
+
+- name: Server Baseline Setup & Docker Installation
+  hosts: dev
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: common
+      tags: [common]
+    - role: docker
+      tags: [docker]

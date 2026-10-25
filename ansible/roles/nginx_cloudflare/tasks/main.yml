@@ -1,0 +1,213 @@
+---
+# =============================================================================
+# Role: nginx_cloudflare - Nginx Reverse Proxy & Cloudflare SSL Configuration
+# Supports Certbot (Let's Encrypt), Cloudflare Origin CA, or Bootstrap SSL
+# =============================================================================
+
+- name: Install Nginx web server, Certbot, and OpenSSL
+  ansible.builtin.apt:
+    name:
+      - nginx
+      - openssl
+      - ca-certificates
+      - certbot
+      - python3-certbot-nginx
+    state: present
+    update_cache: true
+  tags: [nginx, ssl, certbot]
+
+- name: Ensure Nginx configuration and certbot directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /etc/nginx/conf.d
+    - /etc/nginx/sites-available
+    - /etc/nginx/sites-enabled
+    - /var/www/certbot
+  tags: [nginx, ssl, certbot]
+
+- name: Ensure SSL directories exist with secure permissions
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: '/etc/ssl/certs', mode: '0755' }
+    - { path: '/etc/ssl/private', mode: '0700' }
+  tags: [nginx, ssl]
+
+- name: Check if SSL certificate already exists on the host
+  ansible.builtin.stat:
+    path: "{{ ssl_cert_path }}"
+  register: existing_ssl_cert
+  tags: [nginx, ssl]
+
+- name: Deploy Cloudflare Origin Certificate from Vault when provided
+  ansible.builtin.copy:
+    content: "{{ vault_ssl_certificate }}"
+    dest: "{{ ssl_cert_path }}"
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - vault_ssl_certificate is defined
+    - vault_ssl_certificate | length > 20
+  notify: reload nginx
+  tags: [nginx, ssl]
+
+- name: Deploy Cloudflare Origin Private Key from Vault when provided
+  ansible.builtin.copy:
+    content: "{{ vault_ssl_private_key }}"
+    dest: "{{ ssl_key_path }}"
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - vault_ssl_private_key is defined
+    - vault_ssl_private_key | length > 20
+  notify: reload nginx
+  tags: [nginx, ssl]
+
+- name: Generate bootstrap SSL fallback certificate if no certificate exists
+  ansible.builtin.command: >-
+    openssl req -x509 -nodes -days 365 -newkey rsa:2048
+    -keyout {{ ssl_key_path }}
+    -out {{ ssl_cert_path }}
+    -subj "/CN={{ domain }}/O=WeCard Digital Invitation/C=KH"
+  when:
+    - not existing_ssl_cert.stat.exists
+    - (vault_ssl_certificate is not defined or vault_ssl_certificate | length <= 20)
+  changed_when: true
+  notify: reload nginx
+  tags: [nginx, ssl]
+
+- name: Ensure correct permissions on SSL certificate and key
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ ssl_cert_path }}", mode: '0644' }
+    - { path: "{{ ssl_key_path }}", mode: '0600' }
+  tags: [nginx, ssl]
+
+- name: Deploy Cloudflare Real-IP CIDRs configuration
+  ansible.builtin.template:
+    src: cloudflare-ips.conf.j2
+    dest: /etc/nginx/conf.d/cloudflare-ips.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: reload nginx
+  tags: [nginx]
+
+- name: Deploy Nginx Virtual Host configuration for {{ domain }}
+  ansible.builtin.template:
+    src: domain.conf.j2
+    dest: "/etc/nginx/sites-available/{{ domain }}.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: reload nginx
+  tags: [nginx]
+
+- name: Enable Nginx Virtual Host by creating sites-enabled symlink
+  ansible.builtin.file:
+    src: "/etc/nginx/sites-available/{{ domain }}.conf"
+    dest: "/etc/nginx/sites-enabled/{{ domain }}.conf"
+    state: link
+  notify: reload nginx
+  tags: [nginx]
+
+- name: Remove default Nginx site configuration
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: reload nginx
+  tags: [nginx]
+
+- name: Validate Nginx configuration syntax
+  ansible.builtin.command: nginx -t
+  changed_when: false
+  tags: [nginx]
+
+- name: Ensure Nginx service is enabled and started
+  ansible.builtin.systemd:
+    name: nginx
+    state: started
+    enabled: true
+  tags: [nginx]
+
+# =============================================================================
+# Automated Certbot (Let's Encrypt) Certificate Acquisition & Renewal
+# =============================================================================
+- name: Check if Let's Encrypt certificate already exists for {{ domain }}
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ domain }}/fullchain.pem"
+  register: letsencrypt_cert
+  when: ssl_provider | default('certbot') == 'certbot'
+  tags: [nginx, ssl, certbot]
+
+- name: Obtain Let's Encrypt SSL certificate via Certbot (HTTP-01 Webroot)
+  ansible.builtin.command: >-
+    certbot certonly --webroot
+    -w /var/www/certbot
+    -d {{ domain }}
+    --email {{ certbot_email | default('admin@' + domain) }}
+    --agree-tos
+    --non-interactive
+    --keep-until-expiring
+  register: certbot_result
+  changed_when: "'Certificate not yet due for renewal' not in certbot_result.stdout"
+  failed_when: false
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - not letsencrypt_cert.stat.exists
+  tags: [nginx, ssl, certbot]
+
+- name: Re-check Let's Encrypt certificate presence after Certbot run
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ domain }}/fullchain.pem"
+  register: letsencrypt_cert_after
+  when: ssl_provider | default('certbot') == 'certbot'
+  tags: [nginx, ssl, certbot]
+
+- name: Link Let's Encrypt certificate to Nginx SSL cert path
+  ansible.builtin.file:
+    src: "/etc/letsencrypt/live/{{ domain }}/fullchain.pem"
+    dest: "{{ ssl_cert_path }}"
+    state: link
+    force: true
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - letsencrypt_cert_after.stat.exists
+  notify: reload nginx
+  tags: [nginx, ssl, certbot]
+
+- name: Link Let's Encrypt private key to Nginx SSL key path
+  ansible.builtin.file:
+    src: "/etc/letsencrypt/live/{{ domain }}/privkey.pem"
+    dest: "{{ ssl_key_path }}"
+    state: link
+    force: true
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - letsencrypt_cert_after.stat.exists
+  notify: reload nginx
+  tags: [nginx, ssl, certbot]
+
+- name: Set up automated Certbot renewal cron job with Nginx reload hook
+  ansible.builtin.cron:
+    name: "Certbot Let's Encrypt automatic renewal"
+    minute: "30"
+    hour: "3"
+    job: "certbot renew --quiet --deploy-hook 'systemctl reload nginx'"
+  when: ssl_provider | default('certbot') == 'certbot'
+  tags: [nginx, ssl, certbot]

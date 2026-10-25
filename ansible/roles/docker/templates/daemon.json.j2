@@ -1,0 +1,8 @@
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "{{ docker_log_max_size | default('50m') }}",
+    "max-file": "{{ docker_log_max_file | default('3') }}"
+  },
+  "live-restore": true
+}

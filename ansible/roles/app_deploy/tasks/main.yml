@@ -1,0 +1,181 @@
+---
+# =============================================================================
+# Role: app_deploy - Zero-Downtime Application Deployment & Health Verification
+# =============================================================================
+
+- name: Ensure application root directory exists
+  ansible.builtin.file:
+    path: "{{ app_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [app, deploy]
+
+# -----------------------------------------------------------------------------
+# Code Deployment Strategy:
+# 1. 'sync' (Default): Uses rsync to copy project files directly from the control
+#    machine (Local Mac or GitHub Actions runner) to /opt/wecard on the droplet.
+#    Requires NO GitHub credentials or deploy keys on the droplet.
+# 2. 'git': Clones/pulls directly on the remote droplet using git.
+# -----------------------------------------------------------------------------
+- name: Synchronize project code to remote host via rsync (deploy_method=sync)
+  ansible.posix.synchronize:
+    src: "{{ playbook_dir }}/../../../"
+    dest: "{{ app_dir }}/"
+    delete: false
+    rsync_opts:
+      - "--exclude=.git"
+      - "--exclude=node_modules"
+      - "--exclude=.next"
+      - "--exclude=.next*"
+      - "--exclude=dist"
+      - "--exclude=.pass.txt"
+      - "--exclude=*.pass.txt"
+      - "--exclude=vault.yml"
+      - "--exclude=.env.local"
+      - "--exclude=.pnpm-store"
+      - "--exclude=*.log"
+      - "--exclude=*.mov"
+      - "--exclude=*.mp4"
+  when: deploy_method | default('sync') == 'sync'
+  tags: [app, deploy]
+
+- name: Ensure docker-compose.prod.yml is deployed to application directory
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../../docker-compose.prod.yml"
+    dest: "{{ app_dir }}/docker-compose.prod.yml"
+    owner: root
+    group: root
+    mode: '0644'
+  tags: [app, deploy]
+
+- name: Synchronize or checkout git repository at branch {{ git_branch | default('dev') }} (deploy_method=git)
+  ansible.builtin.git:
+    repo: "{{ git_repo }}"
+    dest: "{{ app_dir }}"
+    version: "{{ git_branch | default('dev') }}"
+    accept_hostkey: true
+    force: true
+  when: deploy_method | default('sync') == 'git'
+  tags: [app, deploy]
+
+- name: Deploy production environment file (.env)
+  ansible.builtin.template:
+    src: docker.env.j2
+    dest: "{{ app_dir }}/.env"
+    owner: root
+    group: root
+    mode: '0600'
+  tags: [app, deploy]
+
+- name: Build and compile Docker container images
+  ansible.builtin.command:
+    cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env build
+    chdir: "{{ app_dir }}"
+  register: compose_build
+  changed_when: "'Building' in compose_build.stdout or 'Step' in compose_build.stdout"
+  tags: [app, deploy]
+
+- name: Start PostgreSQL and Redis infrastructure services
+  ansible.builtin.command:
+    cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env up -d postgres redis
+    chdir: "{{ app_dir }}"
+  tags: [app, deploy]
+
+- name: Wait for PostgreSQL container to become healthy
+  ansible.builtin.command:
+    cmd: docker inspect --format="{{ '{{' }} .State.Health.Status {{ '}}' }}" wecard-postgres
+  register: postgres_health
+  until: postgres_health.stdout == "healthy"
+  retries: 20
+  delay: 3
+  changed_when: false
+  tags: [app, deploy]
+
+- name: Wait for Redis container to become healthy
+  ansible.builtin.command:
+    cmd: docker inspect --format="{{ '{{' }} .State.Health.Status {{ '}}' }}" wecard-redis
+  register: redis_health
+  until: redis_health.stdout == "healthy"
+  retries: 20
+  delay: 3
+  changed_when: false
+  tags: [app, deploy]
+
+- name: Synchronize Prisma database schema (db push or migrate deploy)
+  ansible.builtin.command:
+    cmd: >
+      docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env run --rm backend
+      sh -c 'if [ -d prisma/migrations ] && [ -n "$(ls -A prisma/migrations 2>/dev/null)" ]; then
+               npx prisma migrate deploy;
+             else
+               npx prisma db push --skip-generate;
+             fi'
+    chdir: "{{ app_dir }}"
+  register: prisma_migration
+  changed_when: "'Your database is now in sync with your Prisma schema' in prisma_migration.stdout or 'migrations applied' in prisma_migration.stdout"
+  tags: [app, deploy, database]
+
+- name: Deploy and start all application services in detached mode
+  ansible.builtin.command:
+    cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env up -d --remove-orphans
+    chdir: "{{ app_dir }}"
+  register: compose_up
+  changed_when: true
+  tags: [app, deploy]
+
+- name: Prune dangling and outdated Docker images
+  ansible.builtin.command:
+    cmd: docker image prune -f
+  changed_when: false
+  tags: [app, cleanup]
+
+- name: Verify Backend healthcheck probe (http://127.0.0.1:4000/api/v1/health)
+  ansible.builtin.uri:
+    url: "{{ healthcheck_url_backend }}"
+    method: GET
+    status_code: 200
+    return_content: true
+  register: backend_health_result
+  until: backend_health_result.status == 200
+  retries: "{{ healthcheck_retries }}"
+  delay: "{{ healthcheck_delay }}"
+  tags: [app, healthcheck]
+
+- name: Verify Frontend healthcheck probe (http://127.0.0.1:3000/)
+  ansible.builtin.uri:
+    url: "{{ healthcheck_url_frontend }}"
+    method: GET
+    status_code: [200, 307, 308]
+  register: frontend_health_result
+  until: frontend_health_result.status in [200, 307, 308]
+  retries: "{{ healthcheck_retries }}"
+  delay: "{{ healthcheck_delay }}"
+  tags: [app, healthcheck]
+
+- name: Verify Nginx host ingress healthcheck probe (http://127.0.0.1/nginx-health)
+  ansible.builtin.uri:
+    url: "{{ healthcheck_url_nginx }}"
+    method: GET
+    status_code: 200
+    return_content: true
+  register: nginx_health_result
+  until: nginx_health_result.status == 200
+  retries: "{{ healthcheck_retries }}"
+  delay: "{{ healthcheck_delay }}"
+  tags: [app, healthcheck]
+
+- name: Display deployment success summary
+  ansible.builtin.debug:
+    msg:
+      - "=========================================================="
+      - "  WECARD PLATFORM DEPLOYMENT COMPLETED SUCCESSFULLY"
+      - "=========================================================="
+      - "Domain:           https://{{ domain }}"
+      - "Backend API:      https://{{ domain }}/api/v1"
+      - "Health Status:    {{ backend_health_result.json.status | default('ok') }}"
+      - "Database Status:  {{ backend_health_result.json.database | default('connected') }}"
+      - "Git Branch:       {{ git_branch | default('dev') }}"
+      - "=========================================================="
+  tags: [app, deploy]

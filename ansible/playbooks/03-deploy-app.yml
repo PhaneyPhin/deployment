@@ -1,0 +1,15 @@
+---
+# =============================================================================
+# Playbook 03: Application Deployment, Prisma Migration & Zero-Downtime Rolling Update
+# Target Hosts: dev
+# Note: Used directly by GitHub Actions CI/CD pipeline
+# =============================================================================
+
+- name: Deploy WeCard Digital Invitation Application
+  hosts: dev
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: app_deploy
+      tags: [app, deploy]

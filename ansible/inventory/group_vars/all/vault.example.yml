@@ -1,0 +1,54 @@
+# =============================================================================
+# Ansible Vault Secrets Template for dev.aitheab.com
+# Droplet Public IP: 152.42.206.21 (Private IP: 10.104.0.2)
+# Copy this file to vault.yml and update values:
+#   cp deployment/ansible/inventory/group_vars/vault.example.yml deployment/ansible/inventory/group_vars/vault.yml
+# =============================================================================
+
+# --- Droplet SSH Authentication ---
+vault_ssh_password: "CHANGE_ME_ROOT_SSH_PASSWORD"
+ansible_ssh_pass: "{{ vault_ssh_password }}"
+ansible_password: "{{ vault_ssh_password }}"
+
+# --- Local Docker PostgreSQL Credentials ---
+vault_postgres_user: "postgres"
+vault_postgres_password: "CHANGE_ME_DATABASE_PASSWORD"
+vault_postgres_db: "digital_invitation"
+
+# --- Local Docker Redis 7 Credentials ---
+vault_redis_password: "CHANGE_ME_REDIS_PASSWORD"
+
+# --- Application JWT & Security Secrets ---
+vault_jwt_access_secret: "CHANGE_ME_JWT_ACCESS_SECRET_MIN_32_CHARS"
+vault_jwt_refresh_secret: "CHANGE_ME_JWT_REFRESH_SECRET_MIN_32_CHARS"
+vault_cookie_secret: "CHANGE_ME_COOKIE_SECRET_MIN_32_CHARS"
+vault_argon2_pepper: "CHANGE_ME_ARGON2_PEPPER"
+vault_encryption_key: "0123456789abcdef0123456789abcdef"
+vault_blind_index_salt: "CHANGE_ME_BLIND_INDEX_SALT"
+
+# --- Cloudflare R2 Object Storage ---
+vault_r2_account_id: "your_cloudflare_account_id"
+vault_r2_endpoint: "https://your_account_id.r2.cloudflarestorage.com"
+vault_r2_access_key_id: "your_r2_access_key_id"
+vault_r2_secret_access_key: "your_r2_secret_access_key"
+vault_r2_bucket_name: "media"
+vault_r2_public_url: "https://pub-xxxx.r2.dev"
+
+# --- Meta Facebook OAuth & Telegram Bot API ---
+vault_facebook_app_id: "your_facebook_app_id"
+vault_facebook_app_secret: "your_facebook_app_secret"
+vault_telegram_bot_token: "your_telegram_bot_token"
+vault_telegram_bot_username: "digital_invitation_bot"
+
+# --- Cloudflare Turnstile Bot Protection ---
+vault_turnstile_secret_key: "1x0000000000000000000000000000000AA"
+
+# --- National Bank of Cambodia (NBC) Bakong KHQR ---
+vault_bakong_merchant_id: "WECARD_DIGITAL_INVITATION"
+vault_bakong_merchant_name: "WeCard Digital Invitation"
+vault_bakong_acquiring_bank: "ABA Bank"
+vault_bakong_webhook_secret: "CHANGE_ME_BAKONG_HMAC_SECRET"
+
+# --- Cloudflare Origin CA Certificate & Private Key ---
+vault_ssl_certificate: ""
+vault_ssl_private_key: ""

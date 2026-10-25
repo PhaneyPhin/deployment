@@ -1,0 +1,73 @@
+# =============================================================================
+# Ansible Global Group Variables (Environment: Development / Staging)
+# Target Domain: dev.aitheab.com
+# Droplet Public IP: 152.42.206.21 | Private IP: 10.104.0.2
+# =============================================================================
+
+# Domain & Platform Architecture
+domain: "dev.aitheab.com"
+app_name: "wecard"
+app_dir: "/opt/wecard"
+app_user: "deploy"
+app_group: "deploy"
+
+# Network & Host IPs
+droplet_public_ip: "152.42.206.21"
+droplet_private_ip: "10.104.0.2"
+
+# Deployment Strategy
+# 'sync' (Default): Uses rsync from control machine/CI runner to droplet. Requires NO GitHub keys on droplet.
+# 'git': Clones directly from GitHub on the remote droplet.
+deploy_method: "sync"
+git_repo: "https://github.com/Digital-Invitation-Cambodia/documentation.git"
+git_branch: "dev"
+git_depth: 1
+
+# System Ports
+nginx_http_port: 80
+nginx_https_port: 443
+frontend_port: 3000
+backend_port: 4000
+postgres_port: 5432
+redis_port: 6379
+
+# Docker & Compose (Single Droplet: App + Postgres + Redis)
+docker_compose_file: "/opt/wecard/docker-compose.prod.yml"
+docker_log_max_size: "50m"
+docker_log_max_file: "3"
+
+# System Tuning & Limits (DigitalOcean Droplet Performance)
+sysctl_settings:
+  net.core.somaxconn: 1024
+  vm.overcommit_memory: 1
+  net.ipv4.tcp_max_syn_backlog: 2048
+  fs.file-max: 65536
+
+# Firewall Configuration (UFW)
+firewall_allowed_ports:
+  - { port: 22, proto: "tcp", rule: "allow" }
+  - { port: 80, proto: "tcp", rule: "allow" }
+  - { port: 443, proto: "tcp", rule: "allow" }
+
+# Fail2ban Settings
+fail2ban_bantime: 3600
+fail2ban_findtime: 600
+fail2ban_maxretry: 5
+
+# SSL / TLS Configuration (Certbot Let's Encrypt with Cloudflare Proxy)
+ssl_provider: "certbot"
+certbot_email: "admin@aitheab.com"
+ssl_cert_path: "/etc/ssl/certs/dev.aitheab.com.crt"
+ssl_key_path: "/etc/ssl/private/dev.aitheab.com.key"
+
+# Cloudflare Ingress Settings
+cloudflare_ssl_mode: "full_strict"
+cloudflare_real_ip_header: "CF-Connecting-IP"
+nginx_client_max_body_size: "50M"
+
+# Healthcheck Probes
+healthcheck_url_backend: "http://127.0.0.1:4000/api/v1/health"
+healthcheck_url_frontend: "http://127.0.0.1:3000/"
+healthcheck_url_nginx: "http://127.0.0.1/nginx-health"
+healthcheck_retries: 20
+healthcheck_delay: 4

@@ -1,0 +1,20 @@
+---
+# =============================================================================
+# Master Playbook: End-to-End Droplet Provisioning & Deployment
+# Runs Common -> Docker -> Nginx & Cloudflare SSL -> App Deployment
+# =============================================================================
+
+- name: Master Provisioning & Deployment Playbook
+  hosts: dev
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: common
+      tags: [common]
+    - role: docker
+      tags: [docker]
+    - role: nginx_cloudflare
+      tags: [nginx]
+    - role: app_deploy
+      tags: [app, deploy]

@@ -1,0 +1,83 @@
+---
+# =============================================================================
+# Role: common - Server Hardening, Security, and Sysctl Tuning
+# =============================================================================
+
+- name: Update apt cache and upgrade system packages
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    upgrade: dist
+  tags: [common, system]
+
+- name: Install essential baseline utilities and security packages
+  ansible.builtin.apt:
+    name:
+      - curl
+      - wget
+      - git
+      - htop
+      - ufw
+      - fail2ban
+      - ca-certificates
+      - gnupg
+      - software-properties-common
+      - jq
+      - rsync
+      - python3-pip
+      - python3-setuptools
+      - python3-cryptography
+    state: present
+  tags: [common, packages]
+
+- name: Configure Linux kernel sysctl parameters for high concurrency
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    state: present
+    reload: true
+    sysctl_set: true
+  loop: "{{ sysctl_settings | dict2items }}"
+  tags: [common, sysctl]
+
+- name: Configure UFW default incoming policy to deny
+  community.general.ufw:
+    direction: incoming
+    default: deny
+  tags: [common, firewall]
+
+- name: Configure UFW default outgoing policy to allow
+  community.general.ufw:
+    direction: outgoing
+    default: allow
+  tags: [common, firewall]
+
+- name: Allow specified inbound firewall ports
+  community.general.ufw:
+    rule: "{{ item.rule }}"
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+  loop: "{{ firewall_allowed_ports }}"
+  tags: [common, firewall]
+
+- name: Enable UFW firewall service
+  community.general.ufw:
+    state: enabled
+  tags: [common, firewall]
+
+- name: Deploy fail2ban jail.local configuration
+  ansible.builtin.template:
+    src: jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart fail2ban
+  tags: [common, fail2ban]
+
+- name: Ensure fail2ban service is enabled and active
+  ansible.builtin.systemd:
+    name: fail2ban
+    state: started
+    enabled: true
+  tags: [common, fail2ban]
