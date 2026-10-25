@@ -58,6 +58,10 @@ Production-grade Ansible automation, Docker containerization, Nginx reverse prox
 ```
 deployment/
 ├── README.md                              # Complete infrastructure guide (this document)
+├── SECURITY.md                            # Secrets management & vault pre-commit specification
+├── hooks/
+│   ├── pre-commit                         # Pre-commit hook blocking unencrypted vault/pass files
+│   └── install-hooks.sh                   # One-line installer for git hooks
 ├── docker/
 │   ├── Dockerfile.frontend                # Multi-stage Next.js 15 standalone build
 │   ├── Dockerfile.backend                 # Multi-stage NestJS 11 + Prisma build
@@ -241,31 +245,32 @@ The GitHub Actions workflow `.github/workflows/deploy-dev.yml` automatically exe
 
 ### 6. Vault Protection & Anti-Commit Guard
 
-To prevent accidental commits of plaintext credentials or unencrypted Ansible Vault files, two enforcement layers are enabled:
+To prevent accidental commits of plaintext credentials or unencrypted Ansible Vault files, two enforcement layers are enabled (see [`SECURITY.md`](SECURITY.md) for full documentation):
 
-1. **Local Git Pre-Commit Hook ([`.githooks/pre-commit`](file:///Users/macbookpro/dev/e-invitation/.githooks/pre-commit))**:
+1. **Deployment Git Pre-Commit Hook ([`deployment/hooks/pre-commit`](hooks/pre-commit))**:
    - Inspects all staged files on every `git commit`.
    - If any `vault.yml` file is staged without being encrypted with Ansible Vault (i.e. does not begin with `$ANSIBLE_VAULT;`), the commit is automatically rejected.
-   - Rejects any commit attempting to stage `.pass.txt`.
-   - Enabled globally in this repo via:
+   - Rejects any commit attempting to stage `.pass.txt` or `.env` files.
+   - Installed via:
      ```bash
-     git config core.hooksPath .githooks
+     ./deployment/hooks/install-hooks.sh
      ```
 
-2. **GitHub Actions CI/CD Guard ([`.github/workflows/deploy-dev.yml`](file:///Users/macbookpro/dev/e-invitation/.github/workflows/deploy-dev.yml))**:
+2. **GitHub Actions CI/CD Guard ([`.github/workflows/deploy-dev.yml`](../.github/workflows/deploy-dev.yml))**:
    - Scans the repository for unencrypted vault files on every push to `dev`.
    - If an unencrypted vault is found, the workflow halts with a critical failure before deployment can occur.
 
 3. **Encrypting / Decrypting the Vault File**:
    ```bash
    # Encrypt vault.yml using .pass.txt
-   ansible-vault encrypt deployment/ansible/inventory/group_vars/all/vault.yml --vault-password-file deployment/ansible/.pass.txt
+   ansible-vault encrypt deployment/ansible/inventory/group_vars/all/vault.yml
 
    # View or edit encrypted vault
-   ansible-vault edit deployment/ansible/inventory/group_vars/all/vault.yml --vault-password-file deployment/ansible/.pass.txt
+   ansible-vault view deployment/ansible/inventory/group_vars/all/vault.yml
+   ansible-vault edit deployment/ansible/inventory/group_vars/all/vault.yml
 
-   # Decrypt vault back to plaintext (for local editing)
-   ansible-vault decrypt deployment/ansible/inventory/group_vars/all/vault.yml --vault-password-file deployment/ansible/.pass.txt
+   # Decrypt vault back to plaintext (if ever needed locally)
+   ansible-vault decrypt deployment/ansible/inventory/group_vars/all/vault.yml
    ```
 
 ---

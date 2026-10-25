@@ -156,14 +156,15 @@
 
 - name: Verify Nginx host ingress healthcheck probe (http://127.0.0.1/nginx-health)
   ansible.builtin.uri:
-    url: "{{ healthcheck_url_nginx }}"
+    url: "{{ healthcheck_url_nginx | default('http://127.0.0.1/nginx-health') }}"
     method: GET
     status_code: 200
+    validate_certs: false
     return_content: true
   register: nginx_health_result
   until: nginx_health_result.status == 200
-  retries: "{{ healthcheck_retries }}"
-  delay: "{{ healthcheck_delay }}"
+  retries: "{{ healthcheck_retries | default(20) }}"
+  delay: "{{ healthcheck_delay | default(4) }}"
   tags: [app, healthcheck]
 
 - name: Display deployment success summary
