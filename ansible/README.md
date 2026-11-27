@@ -1,3 +1,5 @@
+> **Current setup and operations:** [Aitheab Ansible deployment](../../docs/operations/deployment.md). This is the maintained entry point for installation, repository layout, and targeted deployment. Older sections below may describe legacy services or historical plans.
+
 # WeCard Ansible Automation Architecture
 
 This directory contains the Ansible playbooks, roles, and inventory configurations for automating the provisioning, hardening, proxy setup, and zero-downtime deployment of the WeCard Digital Invitation platform on DigitalOcean droplets proxied by Cloudflare.

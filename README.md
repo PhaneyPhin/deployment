@@ -1,3 +1,5 @@
+> **Current setup and operations:** [Aitheab deployment](../docs/operations/deployment.md). This is the maintained entry point for installation, repository layout, and targeted deployment. Older sections below may describe legacy services or historical plans.
+
 # WeCard Digital Invitation Platform — Production Deployment Architecture
 
 Production-grade Ansible automation, Docker containerization, Nginx reverse proxy with Cloudflare Real-IP restoration, and GitHub Actions CI/CD pipeline targeting a DigitalOcean droplet on domain `dev.aitheab.com`.
