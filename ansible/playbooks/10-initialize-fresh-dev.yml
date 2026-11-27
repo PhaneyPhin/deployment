@@ -1,0 +1,105 @@
+---
+- name: Initialize explicitly authorized fresh dev data
+  hosts: dev
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Require explicit fresh-data authorization
+      ansible.builtin.assert:
+        that: fresh_dev_confirmed | default(false) | bool
+    - name: Start new database infrastructure
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env up -d postgres redis
+        chdir: "{{ app_dir }}"
+    - name: Wait for PostgreSQL
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} exec -T postgres pg_isready
+        chdir: "{{ app_dir }}"
+      register: ready
+      until: ready.rc == 0
+      retries: 30
+      delay: 3
+    - name: Check that the application schema is absent
+      ansible.builtin.shell: >-
+        docker compose -f {{ docker_compose_file }} exec -T postgres
+        sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema()"'
+      args:
+        chdir: "{{ app_dir }}"
+      register: schema_tables
+      changed_when: false
+    - name: Refuse to initialize over existing application tables
+      ansible.builtin.assert:
+        that: schema_tables.stdout | trim == '0'
+    - name: Create the initial Prisma schema without data loss flags
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env run --rm --no-deps backend npx prisma db push --skip-generate
+        chdir: "{{ app_dir }}"
+    - name: Initialize dev administrator and invitation catalog
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env run --rm --no-deps backend node prisma/seed.js
+        chdir: "{{ app_dir }}"
+      no_log: true
+    - name: Register Romduol Golden Hour
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env run --rm --no-deps backend node prisma/seed-romduol.js
+        chdir: "{{ app_dir }}"
+    - name: Apply the approved catalog covers
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env run --rm --no-deps backend node prisma/seed-catalog-covers.js --apply
+        chdir: "{{ app_dir }}"
+    - name: Start all application services
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env up -d
+        chdir: "{{ app_dir }}"
+    - name: Wait for fresh CMS API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:4100/api/health
+        status_code: 200
+      register: cms_health
+      until: cms_health.status == 200
+      retries: 30
+      delay: 3
+    - name: Publish the initial Aitheap CMS homepage and settings
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env exec -T -e APPLICATION_PUBLIC_ORIGIN=https://{{ domain }} cms-backend node scripts/repair-aitheap-site.mjs --apply --upgrade-home
+        chdir: "{{ app_dir }}"
+    - name: Verify the published CMS homepage belongs to Aitheap
+      ansible.builtin.uri:
+        url: http://127.0.0.1:4100/api/site
+        return_content: true
+        status_code: 200
+      register: initial_site
+    - name: Require the initialized Aitheap release
+      ansible.builtin.assert:
+        that:
+          - initial_site.json.snapshot.settings.title == 'Aitheap | AIL'
+          - initial_site.json.snapshot.entries | selectattr('slug', 'equalto', 'aitheap-home') | list | length == 1
+          - initial_site.json.snapshot.entries | selectattr('slug', 'equalto', 'home') | list | length == 0
+    - name: Wait for the application API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:4000/api/v1/health
+        status_code: 200
+      register: api_health
+      until: api_health.status == 200
+      retries: 30
+      delay: 3
+    - name: Wait for all other application endpoints
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        status_code: [200, 301, 302, 307, 308]
+        follow_redirects: none
+      register: service_health
+      until: service_health.status in [200, 301, 302, 307, 308]
+      retries: 30
+      delay: 3
+      loop:
+        - http://127.0.0.1:4100/api/health
+        - http://127.0.0.1:3000/
+        - http://127.0.0.1:3001/
+        - http://127.0.0.1:3003/
+        - http://127.0.0.1:3100/admin
+    - name: Report container health
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} ps --format json
+        chdir: "{{ app_dir }}"
+      changed_when: false

@@ -1,18 +1,23 @@
 # =============================================================================
 # Ansible Global Group Variables (Environment: Development / Staging)
 # Target Domain: dev.aitheab.com
-# Droplet Public IP: 152.42.206.21 | Private IP: 10.104.0.2
+# Droplet Public IP: 68.183.191.225 | Private IP: 10.104.0.2
 # =============================================================================
 
 # Domain & Platform Architecture
 domain: "dev.aitheab.com"
+editor_domain: "dev-editor.aitheab.com"
+cms_domain: "dev-cms.aitheab.com"
+builder_domain: "dev-builder.aitheab.com"
+invitation_builder_domain: "dev-builder.aitheab.com"
+cookie_domain: ".aitheab.com"
 app_name: "wecard"
 app_dir: "/opt/wecard"
 app_user: "deploy"
 app_group: "deploy"
 
 # Network & Host IPs
-droplet_public_ip: "152.42.206.21"
+droplet_public_ip: "68.183.191.225"
 droplet_private_ip: "10.104.0.2"
 
 # Deployment Strategy
@@ -28,6 +33,10 @@ nginx_http_port: 80
 nginx_https_port: 443
 frontend_port: 3000
 backend_port: 4000
+editor_port: 3001
+builder_port: 3003
+cms_frontend_port: 3100
+cms_backend_port: 4100
 postgres_port: 5432
 redis_port: 6379
 
@@ -59,15 +68,30 @@ ssl_provider: "certbot"
 certbot_email: "admin@aitheab.com"
 ssl_cert_path: "/etc/ssl/certs/dev.aitheab.com.crt"
 ssl_key_path: "/etc/ssl/private/dev.aitheab.com.key"
+editor_ssl_cert_path: "/etc/ssl/certs/dev-editor.aitheab.com.crt"
+editor_ssl_key_path: "/etc/ssl/private/dev-editor.aitheab.com.key"
+cms_ssl_cert_path: "/etc/ssl/certs/dev-cms.aitheab.com.crt"
+cms_ssl_key_path: "/etc/ssl/private/dev-cms.aitheab.com.key"
+builder_ssl_cert_path: "/etc/ssl/certs/dev-builder.aitheab.com.crt"
+builder_ssl_key_path: "/etc/ssl/private/dev-builder.aitheab.com.key"
 
 # Cloudflare Ingress Settings
 cloudflare_ssl_mode: "full_strict"
 cloudflare_real_ip_header: "CF-Connecting-IP"
 nginx_client_max_body_size: "50M"
 
+# Rate Limiting Configuration (OWASP Security Throttler)
+throttle_ttl: 60
+throttle_limit: 120
+throttle_disabled: "false"
+
 # Healthcheck Probes
 healthcheck_url_backend: "http://127.0.0.1:4000/api/v1/health"
 healthcheck_url_frontend: "http://127.0.0.1:3000/"
+healthcheck_url_editor: "http://127.0.0.1:3001/"
+healthcheck_url_builder: "http://127.0.0.1:3003/"
+healthcheck_url_cms_backend: "http://127.0.0.1:4100/api/health"
+healthcheck_url_cms_frontend: "http://127.0.0.1:3100/admin"
 healthcheck_url_nginx: "http://127.0.0.1/nginx-health"
 healthcheck_retries: 20
 healthcheck_delay: 4

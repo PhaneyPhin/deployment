@@ -1,6 +1,7 @@
 # =============================================================================
-# Nginx Virtual Host: {{ domain }}
+# Nginx Virtual Host Configuration: {{ domain }} & {{ editor_domain | default('dev-editor.aitheab.com') }}
 # Managed by Ansible — Digital Invitation Platform (WeCard)
+# Proxied by Cloudflare with Full (Strict) SSL Support & WebSocket Upgrades
 # =============================================================================
 
 # Map connection upgrade for WebSockets
@@ -21,11 +22,37 @@ upstream backend_upstream {
     keepalive 32;
 }
 
-# HTTP Redirection to HTTPS
+# Next.js 16 Invitation Editor Upstream
+upstream editor_upstream {
+    server 127.0.0.1:{{ editor_port | default(3001) }} max_fails=3 fail_timeout=10s;
+    keepalive 32;
+}
+
+# Next.js CMS Frontend Upstream
+upstream cms_frontend_upstream {
+    server 127.0.0.1:{{ cms_frontend_port | default(3100) }} max_fails=3 fail_timeout=10s;
+    keepalive 32;
+}
+
+# CMS Backend API Upstream
+upstream cms_backend_upstream {
+    server 127.0.0.1:{{ cms_backend_port | default(4100) }} max_fails=3 fail_timeout=10s;
+    keepalive 32;
+}
+
+# Next.js Invitation Builder Upstream
+upstream invitation_builder_upstream {
+    server 127.0.0.1:{{ builder_port | default(3003) }} max_fails=3 fail_timeout=10s;
+    keepalive 32;
+}
+
+# -----------------------------------------------------------------------------
+# 1. Main Portal HTTP Server Block (Redirect to HTTPS)
+# -----------------------------------------------------------------------------
 server {
     listen {{ nginx_http_port | default(80) }};
     listen [::]:{{ nginx_http_port | default(80) }};
-    server_name {{ domain }};
+    server_name {{ domain }} dev.aitheap.com;
 
     # Let's Encrypt ACME challenge endpoint
     location ^~ /.well-known/acme-challenge/ {
@@ -47,11 +74,13 @@ server {
     }
 }
 
-# HTTPS Primary Virtual Host
+# -----------------------------------------------------------------------------
+# 2. Main Portal HTTPS Server Block (Primary Production Gateway)
+# -----------------------------------------------------------------------------
 server {
     listen {{ nginx_https_port | default(443) }} ssl http2;
     listen [::]:{{ nginx_https_port | default(443) }} ssl http2;
-    server_name {{ domain }};
+    server_name {{ domain }} dev.aitheap.com;
 
     # Cloudflare Real IP Restoration
     include /etc/nginx/conf.d/cloudflare-ips.conf;
@@ -77,6 +106,12 @@ server {
     # Client upload limits (50MB for media uploads)
     client_max_body_size {{ nginx_client_max_body_size | default('50M') }};
     client_body_buffer_size 128k;
+
+    # Timeouts
+    client_header_timeout 60s;
+    client_body_timeout 60s;
+    send_timeout 60s;
+    keepalive_timeout 75s;
 
     # Gzip Compression
     gzip on;
@@ -149,7 +184,7 @@ server {
         proxy_buffering off;
     }
 
-    # Static Asset Caching for Next.js
+    # Static Asset Caching for Next.js Frontend
     location /_next/static/ {
         proxy_pass http://frontend_upstream;
         proxy_http_version 1.1;
@@ -159,6 +194,17 @@ server {
         expires 365d;
         access_log off;
         add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # Legacy /editor subpath redirection to dedicated editor domain
+    location = /editor {
+        return 301 https://{{ editor_domain | default('dev-editor.aitheab.com') }}/;
+    }
+    location = /editor/ {
+        return 301 https://{{ editor_domain | default('dev-editor.aitheab.com') }}/;
+    }
+    location ^~ /editor/ {
+        rewrite ^/editor/(.*)$ https://{{ editor_domain | default('dev-editor.aitheab.com') }}/$1 permanent;
     }
 
     # Next.js Frontend Routing
@@ -179,5 +225,468 @@ server {
         proxy_connect_timeout 60s;
         proxy_send_timeout 60s;
         proxy_read_timeout 60s;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# 3. Dedicated Invitation Editor HTTP Server Block (Redirect to HTTPS)
+# -----------------------------------------------------------------------------
+server {
+    listen {{ nginx_http_port | default(80) }};
+    listen [::]:{{ nginx_http_port | default(80) }};
+    server_name {{ editor_domain | default('dev-editor.aitheab.com') }} dev-editor.aitheap.com;
+
+    # Let's Encrypt ACME challenge endpoint
+    location ^~ /.well-known/acme-challenge/ {
+        default_type "text/plain";
+        root /var/www/certbot;
+        allow all;
+    }
+
+    # Local Healthcheck Endpoint (HTTP)
+    location = /nginx-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "healthy\n";
+    }
+
+    # Redirect to HTTPS
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# 4. Dedicated Invitation Editor HTTPS Server Block (Visual Studio Gateway)
+# -----------------------------------------------------------------------------
+server {
+    listen {{ nginx_https_port | default(443) }} ssl http2;
+    listen [::]:{{ nginx_https_port | default(443) }} ssl http2;
+    server_name {{ editor_domain | default('dev-editor.aitheab.com') }} dev-editor.aitheap.com;
+
+    # Cloudflare Real IP Restoration
+    include /etc/nginx/conf.d/cloudflare-ips.conf;
+
+    # SSL Certificates
+    ssl_certificate {{ editor_ssl_cert_path | default('/etc/ssl/certs/dev-editor.aitheab.com.crt') }};
+    ssl_certificate_key {{ editor_ssl_key_path | default('/etc/ssl/private/dev-editor.aitheab.com.key') }};
+
+    # SSL Cipher Hardening
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384';
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # Security Headers
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-XSS-Protection "1; mode=block" always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # Client upload limits (50MB for media uploads)
+    client_max_body_size {{ nginx_client_max_body_size | default('50M') }};
+    client_body_buffer_size 128k;
+
+    # Timeouts
+    client_header_timeout 60s;
+    client_body_timeout 60s;
+    send_timeout 60s;
+    keepalive_timeout 75s;
+
+    # Gzip Compression
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_buffers 16 8k;
+    gzip_http_version 1.1;
+    gzip_min_length 256;
+    gzip_types
+        text/plain
+        text/css
+        text/xml
+        text/javascript
+        application/json
+        application/javascript
+        application/x-javascript
+        application/xml
+        application/xml+rss
+        application/rss+xml
+        application/atom+xml
+        image/svg+xml
+        font/woff
+        font/woff2;
+
+    # Local Healthcheck Endpoint
+    location = /nginx-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "healthy\n";
+    }
+
+    # NestJS Backend API Route (Relative API calls & cookie authentication)
+    location /api/ {
+        proxy_pass http://backend_upstream;
+        proxy_http_version 1.1;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
+
+        proxy_buffering off;
+        proxy_request_buffering on;
+    }
+
+    # Socket.io Realtime WebSockets
+    location /socket.io/ {
+        proxy_pass http://backend_upstream;
+        proxy_http_version 1.1;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_buffering off;
+    }
+
+    # Static Asset Caching for Next.js Invitation Editor
+    location /_next/static/ {
+        proxy_pass http://editor_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_cache_bypass $http_upgrade;
+
+        expires 365d;
+        access_log off;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # Next.js Invitation Editor Root Routing
+    location / {
+        proxy_pass http://editor_upstream;
+        proxy_http_version 1.1;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# 5. Dedicated CMS Studio HTTP Server Block (Redirect to HTTPS)
+# -----------------------------------------------------------------------------
+server {
+    listen {{ nginx_http_port | default(80) }};
+    listen [::]:{{ nginx_http_port | default(80) }};
+    server_name {{ cms_domain | default('dev-cms.aitheab.com') }} dev-cms.aitheap.com;
+
+    # Let's Encrypt ACME challenge endpoint
+    location ^~ /.well-known/acme-challenge/ {
+        default_type "text/plain";
+        root /var/www/certbot;
+        allow all;
+    }
+
+    # Local Healthcheck Endpoint (HTTP)
+    location = /nginx-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "healthy\n";
+    }
+
+    # Redirect to HTTPS
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# 6. Dedicated CMS Studio HTTPS Server Block (Content Studio & Visual Builder Gateway)
+# -----------------------------------------------------------------------------
+server {
+    listen {{ nginx_https_port | default(443) }} ssl http2;
+    listen [::]:{{ nginx_https_port | default(443) }} ssl http2;
+    server_name {{ cms_domain | default('dev-cms.aitheab.com') }} dev-cms.aitheap.com;
+
+    # Cloudflare Real IP Restoration
+    include /etc/nginx/conf.d/cloudflare-ips.conf;
+
+    # SSL Certificates
+    ssl_certificate {{ cms_ssl_cert_path | default('/etc/ssl/certs/dev-cms.aitheab.com.crt') }};
+    ssl_certificate_key {{ cms_ssl_key_path | default('/etc/ssl/private/dev-cms.aitheab.com.key') }};
+
+    # SSL Cipher Hardening
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384';
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # Security Headers
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-XSS-Protection "1; mode=block" always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # Client upload limits (50MB for media uploads)
+    client_max_body_size {{ nginx_client_max_body_size | default('50M') }};
+    client_body_buffer_size 128k;
+
+    # Timeouts
+    client_header_timeout 60s;
+    client_body_timeout 60s;
+    send_timeout 60s;
+    keepalive_timeout 75s;
+
+    # Gzip Compression
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_buffers 16 8k;
+    gzip_http_version 1.1;
+    gzip_min_length 256;
+    gzip_types
+        text/plain
+        text/css
+        text/xml
+        text/javascript
+        application/json
+        application/javascript
+        application/x-javascript
+        application/xml
+        application/xml+rss
+        application/rss+xml
+        application/atom+xml
+        image/svg+xml
+        font/woff
+        font/woff2;
+
+    # Local Healthcheck Endpoint
+    location = /nginx-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "healthy\n";
+    }
+
+    # CMS Backend API Healthcheck Probe
+    location = /api/health {
+        proxy_pass http://cms_backend_upstream/api/health;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+    }
+
+    # Direct CMS Backend API Route
+    location /cms-api/ {
+        proxy_pass http://cms_backend_upstream/api/;
+        proxy_http_version 1.1;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
+
+        proxy_buffering off;
+        proxy_request_buffering on;
+    }
+
+    # Static Asset Caching for Next.js CMS Frontend
+    location /_next/static/ {
+        proxy_pass http://cms_frontend_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_cache_bypass $http_upgrade;
+
+        expires 365d;
+        access_log off;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # CMS Frontend Root Routing
+    location / {
+        proxy_pass http://cms_frontend_upstream;
+        proxy_http_version 1.1;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# 7. Dedicated Invitation Builder HTTP Server Block (Redirect to HTTPS)
+# -----------------------------------------------------------------------------
+server {
+    listen {{ nginx_http_port | default(80) }};
+    listen [::]:{{ nginx_http_port | default(80) }};
+    server_name {{ builder_domain | default('dev-builder.aitheab.com') }} dev-builder.aitheap.com builder.aitheab.com builder.aitheap.com;
+
+    # Let's Encrypt ACME challenge endpoint
+    location ^~ /.well-known/acme-challenge/ {
+        default_type "text/plain";
+        root /var/www/certbot;
+        allow all;
+    }
+
+    # Local Healthcheck Endpoint (HTTP)
+    location = /nginx-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "healthy\n";
+    }
+
+    # Redirect to HTTPS
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# -----------------------------------------------------------------------------
+# 8. Dedicated Invitation Builder HTTPS Server Block
+# -----------------------------------------------------------------------------
+server {
+    listen {{ nginx_https_port | default(443) }} ssl http2;
+    listen [::]:{{ nginx_https_port | default(443) }} ssl http2;
+    server_name {{ builder_domain | default('dev-builder.aitheab.com') }} dev-builder.aitheap.com builder.aitheab.com builder.aitheap.com;
+
+    # Cloudflare Real IP Restoration
+    include /etc/nginx/conf.d/cloudflare-ips.conf;
+
+    # SSL Certificates
+    ssl_certificate {{ builder_ssl_cert_path | default('/etc/ssl/certs/dev-builder.aitheab.com.crt') }};
+    ssl_certificate_key {{ builder_ssl_key_path | default('/etc/ssl/private/dev-builder.aitheab.com.key') }};
+
+    # SSL Cipher Hardening
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384';
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # Security Headers
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-XSS-Protection "1; mode=block" always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # Client upload limits
+    client_max_body_size {{ nginx_client_max_body_size | default('50M') }};
+    client_body_buffer_size 128k;
+
+    # Timeouts
+    client_header_timeout 60s;
+    client_body_timeout 60s;
+    send_timeout 60s;
+    keepalive_timeout 75s;
+
+    # Gzip Compression
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_buffers 16 8k;
+    gzip_http_version 1.1;
+    gzip_min_length 256;
+    gzip_types
+        text/plain
+        text/css
+        text/xml
+        text/javascript
+        application/json
+        application/javascript
+        application/x-javascript
+        application/xml
+        application/xml+rss
+        application/rss+xml
+        application/atom+xml
+        image/svg+xml
+        font/woff
+        font/woff2;
+
+    # Local Healthcheck Endpoint
+    location = /nginx-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "healthy\n";
+    }
+
+    # Static Asset Caching for Next.js Builder
+    location /_next/static/ {
+        proxy_pass http://invitation_builder_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_cache_bypass $http_upgrade;
+
+        expires 365d;
+        access_log off;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # Builder Root Routing
+    location / {
+        proxy_pass http://invitation_builder_upstream;
+        proxy_http_version 1.1;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
     }
 }

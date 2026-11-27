@@ -1,0 +1,18 @@
+---
+- name: Deploy public template opening fix
+  hosts: dev
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Synchronize public invitation opening component
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../implementation/frontend/src/components/invitation-view/PublicInvitationExperience.tsx"
+        dest: "{{ app_dir }}/implementation/frontend/src/components/invitation-view/PublicInvitationExperience.tsx"
+    - name: Build only public frontend
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env build frontend
+        chdir: "{{ app_dir }}"
+    - name: Replace only public frontend
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env up -d --no-deps frontend
+        chdir: "{{ app_dir }}"

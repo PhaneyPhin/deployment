@@ -1,0 +1,88 @@
+---
+# Provision applications on a new server. Existing deployments must use playbook 08.
+- name: Prepare a fresh Aitheap dev deployment
+  hosts: dev
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check for an existing application environment
+      ansible.builtin.stat:
+        path: "{{ app_dir }}/.env"
+      register: existing_environment
+    - name: Require a genuinely fresh server
+      ansible.builtin.assert:
+        that: not existing_environment.stat.exists
+        fail_msg: Use the normal dev release for an existing installation.
+    - name: Create application root
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        mode: '0755'
+    - name: Check build swap file
+      ansible.builtin.stat:
+        path: /swapfile
+      register: swap_file
+    - name: Add build swap on the fresh droplet
+      ansible.builtin.shell: |
+        set -eu
+        fallocate -l 2G /swapfile
+        chmod 600 /swapfile
+        mkswap /swapfile
+        swapon /swapfile
+      when: not swap_file.stat.exists
+    - name: Persist build swap
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        line: /swapfile none swap sw 0 0
+        state: present
+    - name: Copy deployment build configuration
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../{{ item }}"
+        dest: "{{ app_dir }}/{{ item }}"
+        mode: '0644'
+      loop: [docker-compose.prod.yml, .dockerignore]
+    - name: Configure application secrets from the existing encrypted vault
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/app_deploy/templates/docker.env.j2"
+        dest: "{{ app_dir }}/.env"
+        mode: '0600'
+      no_log: true
+    - name: Create source parent directories
+      ansible.builtin.file:
+        path: "{{ app_dir }}/{{ item }}"
+        state: directory
+        mode: '0755'
+      loop: [packages, implementation, aitheap-builder]
+    - name: Synchronize only application source directories
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../../../{{ item }}/"
+        dest: "{{ app_dir }}/{{ item }}/"
+        delete: false
+        rsync_opts:
+          - --exclude=.git
+          - --exclude=.agents
+          - --exclude=.codex
+          - --exclude=node_modules
+          - --exclude=.next*
+          - --exclude=dist
+          - --exclude=.env*
+          - --exclude=*.sqlite*
+          - --exclude=backups
+          - --exclude=/data
+          - --exclude=*.log
+          - --exclude=gdde-site-*
+          - --exclude=site-output
+      loop:
+        - packages/invitation-page
+        - packages/page-builder-core
+        - implementation/backend
+        - implementation/frontend
+        - implementation/invitation-builder
+        - implementation/invitation-editor
+        - aitheap-builder/backend
+        - aitheap-builder/shared
+        - aitheap-builder/frontend
+    - name: Build all six dev application images
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env build backend frontend editor invitation-builder cms-backend cms-frontend
+        chdir: "{{ app_dir }}"

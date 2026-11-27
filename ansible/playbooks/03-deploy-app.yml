@@ -11,5 +11,7 @@
   gather_facts: true
 
   roles:
+    - role: nginx_cloudflare
+      tags: [nginx]
     - role: app_deploy
       tags: [app, deploy]

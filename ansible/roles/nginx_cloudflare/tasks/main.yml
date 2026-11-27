@@ -48,6 +48,24 @@
   register: existing_ssl_cert
   tags: [nginx, ssl]
 
+- name: Check if Editor SSL certificate already exists on the host
+  ansible.builtin.stat:
+    path: "{{ editor_ssl_cert_path | default('/etc/ssl/certs/' + (editor_domain | default('dev-editor.aitheab.com')) + '.crt') }}"
+  register: existing_editor_ssl_cert
+  tags: [nginx, ssl]
+
+- name: Check if CMS SSL certificate already exists on the host
+  ansible.builtin.stat:
+    path: "{{ cms_ssl_cert_path | default('/etc/ssl/certs/' + (cms_domain | default('dev-cms.aitheab.com')) + '.crt') }}"
+  register: existing_cms_ssl_cert
+  tags: [nginx, ssl]
+
+- name: Check if Builder SSL certificate already exists on the host
+  ansible.builtin.stat:
+    path: "{{ builder_ssl_cert_path | default('/etc/ssl/certs/dev-builder.aitheab.com.crt') }}"
+  register: existing_builder_ssl_cert
+  tags: [nginx, ssl]
+
 - name: Deploy Cloudflare Origin Certificate from Vault when provided
   ansible.builtin.copy:
     content: "{{ vault_ssl_certificate }}"
@@ -87,6 +105,42 @@
   notify: reload nginx
   tags: [nginx, ssl]
 
+- name: Generate bootstrap Editor SSL fallback certificate if no certificate exists
+  ansible.builtin.command: >-
+    openssl req -x509 -nodes -days 365 -newkey rsa:2048
+    -keyout {{ editor_ssl_key_path | default('/etc/ssl/private/' + (editor_domain | default('dev-editor.aitheab.com')) + '.key') }}
+    -out {{ editor_ssl_cert_path | default('/etc/ssl/certs/' + (editor_domain | default('dev-editor.aitheab.com')) + '.crt') }}
+    -subj "/CN={{ editor_domain | default('dev-editor.aitheab.com') }}/O=WeCard Digital Invitation/C=KH"
+  when:
+    - not existing_editor_ssl_cert.stat.exists
+  changed_when: true
+  notify: reload nginx
+  tags: [nginx, ssl]
+
+- name: Generate bootstrap CMS SSL fallback certificate if no certificate exists
+  ansible.builtin.command: >-
+    openssl req -x509 -nodes -days 365 -newkey rsa:2048
+    -keyout {{ cms_ssl_key_path | default('/etc/ssl/private/' + (cms_domain | default('dev-cms.aitheab.com')) + '.key') }}
+    -out {{ cms_ssl_cert_path | default('/etc/ssl/certs/' + (cms_domain | default('dev-cms.aitheab.com')) + '.crt') }}
+    -subj "/CN={{ cms_domain | default('dev-cms.aitheab.com') }}/O=WeCard Digital Invitation CMS/C=KH"
+  when:
+    - not existing_cms_ssl_cert.stat.exists
+  changed_when: true
+  notify: reload nginx
+  tags: [nginx, ssl]
+
+- name: Generate bootstrap Builder SSL fallback certificate if no certificate exists
+  ansible.builtin.command: >-
+    openssl req -x509 -nodes -days 365 -newkey rsa:2048
+    -keyout {{ builder_ssl_key_path | default('/etc/ssl/private/dev-builder.aitheab.com.key') }}
+    -out {{ builder_ssl_cert_path | default('/etc/ssl/certs/dev-builder.aitheab.com.crt') }}
+    -subj "/CN={{ builder_domain | default('dev-builder.aitheab.com') }}/O=WeCard Digital Invitation Builder/C=KH"
+  when:
+    - not existing_builder_ssl_cert.stat.exists
+  changed_when: true
+  notify: reload nginx
+  tags: [nginx, ssl]
+
 - name: Ensure correct permissions on SSL certificate and key
   ansible.builtin.file:
     path: "{{ item.path }}"
@@ -96,6 +150,12 @@
   loop:
     - { path: "{{ ssl_cert_path }}", mode: '0644' }
     - { path: "{{ ssl_key_path }}", mode: '0600' }
+    - { path: "{{ editor_ssl_cert_path | default('/etc/ssl/certs/' + (editor_domain | default('dev-editor.aitheab.com')) + '.crt') }}", mode: '0644' }
+    - { path: "{{ editor_ssl_key_path | default('/etc/ssl/private/' + (editor_domain | default('dev-editor.aitheab.com')) + '.key') }}", mode: '0600' }
+    - { path: "{{ cms_ssl_cert_path | default('/etc/ssl/certs/' + (cms_domain | default('dev-cms.aitheab.com')) + '.crt') }}", mode: '0644' }
+    - { path: "{{ cms_ssl_key_path | default('/etc/ssl/private/' + (cms_domain | default('dev-cms.aitheab.com')) + '.key') }}", mode: '0600' }
+    - { path: "{{ builder_ssl_cert_path | default('/etc/ssl/certs/dev-builder.aitheab.com.crt') }}", mode: '0644' }
+    - { path: "{{ builder_ssl_key_path | default('/etc/ssl/private/dev-builder.aitheab.com.key') }}", mode: '0600' }
   tags: [nginx, ssl]
 
 - name: Deploy Cloudflare Real-IP CIDRs configuration
@@ -148,6 +208,12 @@
 # =============================================================================
 # Automated Certbot (Let's Encrypt) Certificate Acquisition & Renewal
 # =============================================================================
+# A new Nginx installation initially serves its default site. Activate the
+# configured webroot before Let's Encrypt requests its validation files.
+- name: Activate configured challenge webroots before requesting certificates
+  ansible.builtin.meta: flush_handlers
+  tags: [nginx, ssl, certbot]
+
 - name: Check if Let's Encrypt certificate already exists for {{ domain }}
   ansible.builtin.stat:
     path: "/etc/letsencrypt/live/{{ domain }}/fullchain.pem"
@@ -201,6 +267,182 @@
     - ssl_provider | default('certbot') == 'certbot'
     - letsencrypt_cert_after.stat.exists
   notify: reload nginx
+  tags: [nginx, ssl, certbot]
+
+- name: Check if Let's Encrypt certificate already exists for {{ editor_domain | default('dev-editor.aitheab.com') }}
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ editor_domain | default('dev-editor.aitheab.com') }}/fullchain.pem"
+  register: letsencrypt_editor_cert
+  when: ssl_provider | default('certbot') == 'certbot'
+  tags: [nginx, ssl, certbot]
+
+- name: Obtain Let's Encrypt SSL certificate for Editor via Certbot (HTTP-01 Webroot)
+  ansible.builtin.command: >-
+    certbot certonly --webroot
+    -w /var/www/certbot
+    -d {{ editor_domain | default('dev-editor.aitheab.com') }}
+    --email {{ certbot_email | default('admin@' + domain) }}
+    --agree-tos
+    --non-interactive
+    --keep-until-expiring
+  register: certbot_editor_result
+  changed_when: "'Certificate not yet due for renewal' not in certbot_editor_result.stdout"
+  failed_when: false
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - not letsencrypt_editor_cert.stat.exists
+  tags: [nginx, ssl, certbot]
+
+- name: Re-check Let's Encrypt Editor certificate presence after Certbot run
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ editor_domain | default('dev-editor.aitheab.com') }}/fullchain.pem"
+  register: letsencrypt_editor_cert_after
+  when: ssl_provider | default('certbot') == 'certbot'
+  tags: [nginx, ssl, certbot]
+
+- name: Link Let's Encrypt Editor certificate to Nginx SSL cert path
+  ansible.builtin.file:
+    src: "/etc/letsencrypt/live/{{ editor_domain | default('dev-editor.aitheab.com') }}/fullchain.pem"
+    dest: "{{ editor_ssl_cert_path | default('/etc/ssl/certs/' + (editor_domain | default('dev-editor.aitheab.com')) + '.crt') }}"
+    state: link
+    force: true
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - letsencrypt_editor_cert_after.stat.exists
+  notify: reload nginx
+  tags: [nginx, ssl, certbot]
+
+- name: Link Let's Encrypt Editor private key to Nginx SSL key path
+  ansible.builtin.file:
+    src: "/etc/letsencrypt/live/{{ editor_domain | default('dev-editor.aitheab.com') }}/privkey.pem"
+    dest: "{{ editor_ssl_key_path | default('/etc/ssl/private/' + (editor_domain | default('dev-editor.aitheab.com')) + '.key') }}"
+    state: link
+    force: true
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - letsencrypt_editor_cert_after.stat.exists
+  notify: reload nginx
+  tags: [nginx, ssl, certbot]
+
+- name: Check if Let's Encrypt certificate already exists for {{ cms_domain | default('dev-cms.aitheab.com') }}
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ cms_domain | default('dev-cms.aitheab.com') }}/fullchain.pem"
+  register: letsencrypt_cms_cert
+  when: ssl_provider | default('certbot') == 'certbot'
+  tags: [nginx, ssl, certbot]
+
+- name: Obtain Let's Encrypt SSL certificate for CMS via Certbot (HTTP-01 Webroot)
+  ansible.builtin.command: >-
+    certbot certonly --webroot
+    -w /var/www/certbot
+    -d {{ cms_domain | default('dev-cms.aitheab.com') }}
+    --email {{ certbot_email | default('admin@' + domain) }}
+    --agree-tos
+    --non-interactive
+    --keep-until-expiring
+  register: certbot_cms_result
+  changed_when: "'Certificate not yet due for renewal' not in certbot_cms_result.stdout"
+  failed_when: false
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - not letsencrypt_cms_cert.stat.exists
+  tags: [nginx, ssl, certbot]
+
+- name: Re-check Let's Encrypt CMS certificate presence after Certbot run
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ cms_domain | default('dev-cms.aitheab.com') }}/fullchain.pem"
+  register: letsencrypt_cms_cert_after
+  when: ssl_provider | default('certbot') == 'certbot'
+  tags: [nginx, ssl, certbot]
+
+- name: Link Let's Encrypt CMS certificate to Nginx SSL cert path
+  ansible.builtin.file:
+    src: "/etc/letsencrypt/live/{{ cms_domain | default('dev-cms.aitheab.com') }}/fullchain.pem"
+    dest: "{{ cms_ssl_cert_path | default('/etc/ssl/certs/' + (cms_domain | default('dev-cms.aitheab.com')) + '.crt') }}"
+    state: link
+    force: true
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - letsencrypt_cms_cert_after.stat.exists
+  notify: reload nginx
+  tags: [nginx, ssl, certbot]
+
+- name: Link Let's Encrypt CMS private key to Nginx SSL key path
+  ansible.builtin.file:
+    src: "/etc/letsencrypt/live/{{ cms_domain | default('dev-cms.aitheab.com') }}/privkey.pem"
+    dest: "{{ cms_ssl_key_path | default('/etc/ssl/private/' + (cms_domain | default('dev-cms.aitheab.com')) + '.key') }}"
+    state: link
+    force: true
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - letsencrypt_cms_cert_after.stat.exists
+  notify: reload nginx
+  tags: [nginx, ssl, certbot]
+
+- name: Check if Let's Encrypt certificate already exists for builder (dev-builder.aitheab.com)
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/dev-builder.aitheab.com/fullchain.pem"
+  register: letsencrypt_builder_cert
+  when: ssl_provider | default('certbot') == 'certbot'
+  tags: [nginx, ssl, certbot]
+
+- name: Obtain Let's Encrypt SSL certificate for Builder via Certbot (HTTP-01 Webroot)
+  ansible.builtin.command: >-
+    certbot certonly --webroot
+    -w /var/www/certbot
+    -d dev-builder.aitheab.com
+    --email {{ certbot_email | default('admin@' + domain) }}
+    --agree-tos
+    --non-interactive
+    --keep-until-expiring
+  register: certbot_builder_result
+  changed_when: "'Certificate not yet due for renewal' not in certbot_builder_result.stdout"
+  failed_when: false
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - not letsencrypt_builder_cert.stat.exists
+  tags: [nginx, ssl, certbot]
+
+- name: Re-check Let's Encrypt Builder certificate presence after Certbot run
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/dev-builder.aitheab.com/fullchain.pem"
+  register: letsencrypt_builder_cert_after
+  when: ssl_provider | default('certbot') == 'certbot'
+  tags: [nginx, ssl, certbot]
+
+- name: Link Let's Encrypt Builder certificate to Nginx SSL cert path
+  ansible.builtin.file:
+    src: "/etc/letsencrypt/live/dev-builder.aitheab.com/fullchain.pem"
+    dest: "{{ builder_ssl_cert_path | default('/etc/ssl/certs/dev-builder.aitheab.com.crt') }}"
+    state: link
+    force: true
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - letsencrypt_builder_cert_after.stat.exists
+  notify: reload nginx
+  tags: [nginx, ssl, certbot]
+
+- name: Link Let's Encrypt Builder private key to Nginx SSL key path
+  ansible.builtin.file:
+    src: "/etc/letsencrypt/live/dev-builder.aitheab.com/privkey.pem"
+    dest: "{{ builder_ssl_key_path | default('/etc/ssl/private/dev-builder.aitheab.com.key') }}"
+    state: link
+    force: true
+  when:
+    - ssl_provider | default('certbot') == 'certbot'
+    - letsencrypt_builder_cert_after.stat.exists
+  notify: reload nginx
+  tags: [nginx, ssl, certbot]
+
+- name: Require valid certificates for all dev application domains
+  ansible.builtin.assert:
+    that:
+      - letsencrypt_cert_after.stat.exists
+      - letsencrypt_editor_cert_after.stat.exists
+      - letsencrypt_cms_cert_after.stat.exists
+      - letsencrypt_builder_cert_after.stat.exists
+    fail_msg: HTTPS issuance failed. Check that all dev DNS records reach this server's challenge webroot.
+  when: ssl_provider | default('certbot') == 'certbot'
   tags: [nginx, ssl, certbot]
 
 - name: Set up automated Certbot renewal cron job with Nginx reload hook

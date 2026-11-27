@@ -1,0 +1,57 @@
+---
+- name: Release Bosba to the dev portal and builder
+  hosts: dev
+  become: true
+  gather_facts: false
+  vars:
+    compose_command: "docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env"
+  tasks:
+    - name: Sync source for the portal, invitation builder and API
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../../../{{ item }}/"
+        dest: "{{ app_dir }}/{{ item }}/"
+        delete: false
+        rsync_opts:
+          - --exclude=.git
+          - --exclude=node_modules
+          - --exclude=.next*
+          - --exclude=dist
+          - --exclude=.env*
+          - --exclude=*.sqlite*
+          - --exclude=backups
+          - --exclude=/data
+          - --exclude=*.log
+          - --exclude=*.tsbuildinfo
+          - --exclude=gdde-site-*
+          - --exclude=site-output
+      loop:
+        - packages/invitation-page
+        - packages/page-builder-core
+        - implementation/backend
+        - implementation/frontend
+        - implementation/invitation-builder
+    - name: Build only the services required by Bosba
+      ansible.builtin.command:
+        cmd: "{{ compose_command }} build backend frontend invitation-builder"
+        chdir: "{{ app_dir }}"
+    - name: Replace the three built services
+      ansible.builtin.command:
+        cmd: "{{ compose_command }} up -d --no-deps backend frontend invitation-builder"
+        chdir: "{{ app_dir }}"
+    - name: Check API readiness
+      ansible.builtin.uri:
+        url: http://127.0.0.1:4000/api/v1/health
+        status_code: 200
+      register: api_health
+      until: api_health.status | default(0) == 200
+      retries: 30
+      delay: 3
+    - name: Register only the Bosba marketplace template
+      ansible.builtin.command:
+        cmd: "{{ compose_command }} exec -T backend node prisma/seed-bosba.js --apply-remote"
+        chdir: "{{ app_dir }}"
+      register: bosba_registration
+      changed_when: "'\"created\":true' in bosba_registration.stdout"
+    - name: Report catalog registration
+      ansible.builtin.debug:
+        var: bosba_registration.stdout

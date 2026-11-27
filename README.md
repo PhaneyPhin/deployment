@@ -331,3 +331,24 @@ If an issue occurs in production, you can instantly roll back to any previous co
 ansible-playbook -i inventory/hosts.ini playbooks/03-deploy-app.yml \
   -e "git_branch=COMMIT_HASH_HERE" --ask-vault-pass
 ```
+
+## Aitheap CMS content isolation
+
+CMS images bundle `aitheap-builder/backend/seeds/aitheap.json`, a curated seed containing only Aitheap home, privacy, terms and their media metadata. Developer SQLite databases are excluded from deployment and images. Startup seeds empty CMS databases only; existing CMS edits are preserved.
+
+The deployment runs `node scripts/repair-aitheap-site.mjs --apply` in `cms-backend`. It first creates a consistent SQLite backup under `/data/backups`, removes the explicitly identified copied GDDE entries, documents, layouts, media metadata and unused content types from the active Aitheap database, rebases bundled assets to the CMS domain, selects the Aitheap homepage and publishes a fresh release. Existing Aitheap page content and unrelated custom entries are retained. Old releases containing the copied GDDE catalog are removed from Aitheap; the full pre-cleanup SQLite backup remains available for recovery. Shared object-storage files are retained for the separate GDDE site.
+
+For an existing installation, skip the application catalog seeder unless intentionally updating seed records:
+
+```sh
+cd deployment/ansible
+ANSIBLE_STDOUT_CALLBACK=default ansible-playbook playbooks/03-deploy-app.yml --tags app,deploy --skip-tags seed
+```
+
+After deployment, verify CMS release page identities, not only HTTP health: the configured homepage must be `aitheap-home`, and copied GDDE entries must not appear in the current public release. PostgreSQL and CMS volumes must never be removed to fix site content.
+
+### Shared homepage preview and application rendering
+
+The Figma-style homepage is stored as standard CMS nodes (`aitheap-reference-home`), not substituted by a separately hardcoded application page. Both the portal `CmsPageRenderer` and CMS `/site` use the same `SiteRuntime` and styles. The migration upgrades older home layouts once, makes a backup first and preserves later CMS edits. Build/publish in CMS updates the release consumed by the application on the next request.
+
+The invitation collection is an application feature slot shared by both hosts. `/content-catalog` proxies the public marketplace API from the configured server-only `APPLICATION_API_ORIGIN` (Docker: `http://backend:4000/api/v1`) so previews do not depend on cross-origin browser requests. Public links use `settings.siteUrl`; preview content links stay in `/site`. Signed-in account controls use the portal session.

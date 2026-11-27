@@ -33,11 +33,27 @@
       - "--exclude=.pass.txt"
       - "--exclude=*.pass.txt"
       - "--exclude=vault.yml"
+      - "--exclude=.env"
+      - "--exclude=.env.*"
+      - "--exclude=*.sqlite"
       - "--exclude=.env.local"
       - "--exclude=.pnpm-store"
+      - "--exclude=load-testing"
+      - "--exclude=gdde-sites"
+      - "--exclude=einvoice-sites"
+      - "--exclude=elementor-pro"
+      - "--exclude=backups"
+      - "--exclude=aitheap-builder/gdde-site-*"
+      - "--exclude=aitheap-builder/site-output"
+      - "--exclude=aitheap-builder/backups"
+      - "--exclude=*.sqlite-wal"
+      - "--exclude=*.sqlite-shm"
+      - "--exclude=.venv"
+      - "--exclude=venv"
+      - "--exclude=__pycache__"
+      - "--exclude=*.pyc"
       - "--exclude=*.log"
       - "--exclude=*.mov"
-      - "--exclude=*.mp4"
   when: deploy_method | default('sync') == 'sync'
   tags: [app, deploy]
 
@@ -67,6 +83,20 @@
     owner: root
     group: root
     mode: '0600'
+  tags: [app, deploy]
+
+- name: Back up running application database before deployment
+  ansible.builtin.shell: |
+    set -eu
+    mkdir -p backups
+    chmod 700 backups
+    if docker compose -f {{ docker_compose_file }} ps --services --status running | grep -qx postgres; then
+      docker compose -f {{ docker_compose_file }} exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backups/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ).sql
+      chmod 600 backups/*.sql
+    fi
+  args:
+    chdir: "{{ app_dir }}"
+  changed_when: false
   tags: [app, deploy]
 
 - name: Build and compile Docker container images
@@ -108,7 +138,7 @@
     cmd: >
       docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env run --rm backend
       sh -c 'if [ -d prisma/migrations ] && [ -n "$(ls -A prisma/migrations 2>/dev/null)" ]; then
-               npx prisma migrate deploy;
+               npx prisma migrate deploy || npx prisma db push --skip-generate;
              else
                npx prisma db push --skip-generate;
              fi'
@@ -117,6 +147,16 @@
   changed_when: "'Your database is now in sync with your Prisma schema' in prisma_migration.stdout or 'migrations applied' in prisma_migration.stdout"
   tags: [app, deploy, database]
 
+- name: Seed database with default catalog templates and admin users
+  ansible.builtin.command:
+    cmd: >
+      docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env run --rm backend
+      node prisma/seed.js
+    chdir: "{{ app_dir }}"
+  register: prisma_seed
+  changed_when: "'Seeded' in prisma_seed.stdout"
+  tags: [app, deploy, database, seed]
+
 - name: Deploy and start all application services in detached mode
   ansible.builtin.command:
     cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env up -d --remove-orphans
@@ -124,6 +164,18 @@
   register: compose_up
   changed_when: true
   tags: [app, deploy]
+
+- name: Register independent Romduol Golden Hour template without changing existing designs
+  ansible.builtin.command:
+    cmd: >
+      docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env
+      exec -T backend node prisma/seed-romduol.js
+    chdir: "{{ app_dir }}"
+  register: romduol_seed
+  changed_when: "'\"created\":true' in romduol_seed.stdout"
+  tags: [app, deploy, romduol]
+
+# Aitheap public pages are code-owned; never repair/publish CMS content during deployment.
 
 - name: Prune dangling and outdated Docker images
   ansible.builtin.command:
@@ -154,6 +206,69 @@
   delay: "{{ healthcheck_delay }}"
   tags: [app, healthcheck]
 
+- name: Verify Editor healthcheck probe (http://127.0.0.1:3001/)
+  ansible.builtin.uri:
+    url: "{{ healthcheck_url_editor | default('http://127.0.0.1:3001/') }}"
+    method: GET
+    status_code: [200, 307, 308]
+  register: editor_health_result
+  until: editor_health_result.status in [200, 307, 308]
+  retries: "{{ healthcheck_retries }}"
+  delay: "{{ healthcheck_delay }}"
+  tags: [app, healthcheck]
+
+- name: Verify CMS Backend healthcheck probe (http://127.0.0.1:4100/api/health)
+  ansible.builtin.uri:
+    url: "{{ healthcheck_url_cms_backend | default('http://127.0.0.1:4100/api/health') }}"
+    method: GET
+    status_code: 200
+    return_content: true
+  register: cms_backend_health_result
+  until: cms_backend_health_result.status == 200
+  retries: "{{ healthcheck_retries }}"
+  delay: "{{ healthcheck_delay }}"
+  tags: [app, healthcheck]
+
+- name: Read deployed public CMS release
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:4100/api/site"
+    return_content: true
+    status_code: 200
+  register: cms_site_result
+  tags: [app, deploy, healthcheck]
+
+- name: Verify deployed release belongs to Aitheap
+  ansible.builtin.assert:
+    that:
+      - cms_site_result.json.snapshot.settings.title == 'Aitheap | AIL'
+      - "cms_site_result.json.snapshot.entries | selectattr('id', 'equalto', cms_site_result.json.snapshot.settings.homeEntryId) | map(attribute='slug') | first == 'aitheap-home'"
+      - "cms_site_result.json.snapshot.entries | selectattr('slug', 'equalto', 'home') | list | length == 0"
+      - cms_site_result.json.snapshot.entries | length >= 3
+    fail_msg: "CMS health is up but the public release is not the Aitheap site"
+  tags: [app, deploy, healthcheck]
+
+- name: Verify CMS Frontend healthcheck probe (http://127.0.0.1:3100/admin)
+  ansible.builtin.uri:
+    url: "{{ healthcheck_url_cms_frontend | default('http://127.0.0.1:3100/admin') }}"
+    method: GET
+    status_code: [200, 302, 307, 308]
+  register: cms_frontend_health_result
+  until: cms_frontend_health_result.status in [200, 302, 307, 308]
+  retries: "{{ healthcheck_retries }}"
+  delay: "{{ healthcheck_delay }}"
+  tags: [app, healthcheck]
+
+- name: Verify Invitation Builder healthcheck probe (http://127.0.0.1:3003/)
+  ansible.builtin.uri:
+    url: "{{ healthcheck_url_builder | default('http://127.0.0.1:3003/') }}"
+    method: GET
+    status_code: [200, 302, 307, 308]
+  register: builder_health_result
+  until: builder_health_result.status in [200, 302, 307, 308]
+  retries: "{{ healthcheck_retries }}"
+  delay: "{{ healthcheck_delay }}"
+  tags: [app, healthcheck]
+
 - name: Verify Nginx host ingress healthcheck probe (http://127.0.0.1/nginx-health)
   ansible.builtin.uri:
     url: "{{ healthcheck_url_nginx | default('http://127.0.0.1/nginx-health') }}"
@@ -174,7 +289,15 @@
       - "  WECARD PLATFORM DEPLOYMENT COMPLETED SUCCESSFULLY"
       - "=========================================================="
       - "Domain:           https://{{ domain }}"
+      - "Editor Domain:    https://{{ editor_domain | default('dev-editor.aitheab.com') }}"
+      - "CMS Domain:       https://{{ cms_domain | default('dev-cms.aitheab.com') }}"
       - "Backend API:      https://{{ domain }}/api/v1"
+      - "Frontend Portal:  https://{{ domain }}/"
+      - "Invitation Studio:https://{{ editor_domain | default('dev-editor.aitheab.com') }}/"
+      - "Template Studio:  https://{{ builder_domain | default('dev-builder.aitheab.com') }}/templates"
+      - "Invitation Builder: https://{{ builder_domain | default('dev-builder.aitheab.com') }}"
+      - "CMS Studio:       https://{{ cms_domain | default('dev-cms.aitheab.com') }}/admin"
+      - "CMS API:          https://{{ cms_domain | default('dev-cms.aitheab.com') }}/api"
       - "Health Status:    {{ backend_health_result.json.status | default('ok') }}"
       - "Database Status:  {{ backend_health_result.json.database | default('connected') }}"
       - "Git Branch:       {{ git_branch | default('dev') }}"

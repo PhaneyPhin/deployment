@@ -46,3 +46,30 @@ ansible-playbook -i inventory/hosts.ini playbooks/03-deploy-app.yml --ask-vault-
 ```bash
 ansible-playbook -i inventory/hosts.ini playbooks/site.yml --ask-vault-pass
 ```
+
+### Romduol template release
+
+`ansible-playbook playbooks/04-deploy-romduol.yml` builds and replaces only the
+backend, frontend, invitation builder and CMS frontend. It backs up PostgreSQL,
+then runs the idempotent `prisma/seed-romduol.js` registration for template
+`01948571-3000-7000-8000-000000000001`. Existing designs are not overwritten.
+This release does not run migrations, CMS repair, general catalog seeds or
+infrastructure restarts.
+
+### Full dev application release
+
+`ansible-playbook playbooks/08-deploy-dev-stack.yml` synchronizes and builds all
+six application services: API, portal, invitation builder, artwork editor, CMS
+API and CMS frontend. It takes PostgreSQL and consistent SQLite backups before
+replacing containers, then checks every application's local endpoint. Existing
+secrets, uploaded data, CMS content and published designs are preserved. It does
+not run catalog seeds, CMS repair, explicit migrations or infrastructure restarts.
+
+### Fresh droplet deployment
+
+The dev inventory now targets `68.183.191.225`. For an explicitly authorized
+fresh database, run server setup (01), HTTPS setup (02), application preparation
+(09), then initialization (10) with `-e fresh_dev_confirmed=true`. Playbook 09
+refuses an existing environment, and 10 refuses an existing application schema.
+Initial data includes the invitation catalog, Romduol, approved covers and the
+published Aitheap homepage. Use playbook 08 for subsequent releases.

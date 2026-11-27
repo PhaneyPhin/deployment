@@ -1,0 +1,66 @@
+---
+# Targeted template release. No CMS repair, general seeds, migrations or infrastructure restarts.
+- name: Deploy independent Romduol invitation template
+  hosts: dev
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Synchronize only application source directories
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../../../{{ item }}/"
+        dest: "{{ app_dir }}/{{ item }}/"
+        delete: false
+        rsync_opts:
+          - --exclude=node_modules
+          - --exclude=.next*
+          - --exclude=dist
+          - --exclude=.env*
+          - --exclude=*.sqlite*
+          - --exclude=backups
+          - --exclude=/data
+          - --exclude=*.log
+          - --exclude=gdde-site-*
+          - --exclude=site-output
+      loop:
+        - packages/invitation-page
+        - packages/page-builder-core
+        - implementation/backend
+        - implementation/frontend
+        - implementation/invitation-builder
+        - aitheap-builder/shared
+        - aitheap-builder/frontend
+    - name: Back up database before registering the template
+      ansible.builtin.shell: |
+        set -eu
+        mkdir -p backups
+        chmod 700 backups
+        docker compose -f {{ docker_compose_file }} exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backups/pre-romduol-$(date -u +%Y%m%dT%H%M%SZ).sql
+        chmod 600 backups/pre-romduol-*.sql
+      args:
+        chdir: "{{ app_dir }}"
+      changed_when: false
+    - name: Build only template application services
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env build backend frontend invitation-builder cms-frontend
+        chdir: "{{ app_dir }}"
+    - name: Replace only template application services
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env up -d --no-deps backend frontend invitation-builder cms-frontend
+        chdir: "{{ app_dir }}"
+    - name: Wait for the application API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:4000/api/v1/health
+        status_code: 200
+      register: api_health
+      until: api_health.status == 200
+      retries: 30
+      delay: 3
+    - name: Register only the new template without overwriting existing designs
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env exec -T backend node prisma/seed-romduol.js
+        chdir: "{{ app_dir }}"
+      register: romduol_seed
+      changed_when: "'\"created\":true' in romduol_seed.stdout"
+    - name: Report catalog registration
+      ansible.builtin.debug:
+        var: romduol_seed.stdout

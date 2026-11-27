@@ -1,0 +1,33 @@
+---
+# Cover metadata only. Does not build/restart services or change invitation documents.
+- name: Seed approved catalog cover images
+  hosts: dev
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Prepare isolated cover seed directory
+      ansible.builtin.file:
+        path: "{{ app_dir }}/releases/catalog-cover-seed/data"
+        state: directory
+        mode: '0755'
+    - name: Copy cover-only seed and approved catalog identities
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../implementation/backend/prisma/{{ item }}"
+        dest: "{{ app_dir }}/releases/catalog-cover-seed/{{ item }}"
+        mode: '0644'
+      loop:
+        - seed-catalog-covers.js
+        - catalog-covers.js
+        - data/catalog-templates.json
+    - name: Review or apply approved cover metadata
+      ansible.builtin.command:
+        cmd: >
+          docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env
+          run --rm --no-deps -v {{ app_dir }}/releases/catalog-cover-seed:/app/implementation/backend/cover-seed:ro
+          backend node cover-seed/seed-catalog-covers.js {{ '--apply' if covers_apply | default(false) | bool else '' }}
+        chdir: "{{ app_dir }}"
+      register: cover_seed
+      changed_when: covers_apply | default(false) | bool
+    - name: Report cover changes
+      ansible.builtin.debug:
+        var: cover_seed.stdout

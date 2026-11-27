@@ -62,8 +62,8 @@ services:
   # ---------------------------------------------------------------------------
   backend:
     build:
-      context: ../../implementation/backend
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: implementation/backend/Dockerfile
     image: wecard-backend:latest
     container_name: wecard-backend
     restart: unless-stopped
@@ -74,7 +74,10 @@ services:
       PORT: 4000
       API_PREFIX: api/v1
       DOMAIN: ${DOMAIN:-dev.aitheab.com}
-      CORS_ORIGIN: https://${DOMAIN:-dev.aitheab.com},http://localhost:3000
+      EDITOR_DOMAIN: ${EDITOR_DOMAIN:-dev-editor.aitheab.com}
+      CMS_DOMAIN: ${CMS_DOMAIN:-dev-cms.aitheab.com}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-.aitheab.com}
+      CORS_ORIGIN: ${INVITATION_BUILDER_URL:-https://dev-builder.aitheab.com},https://${DOMAIN:-dev.aitheab.com},https://${EDITOR_DOMAIN:-dev-editor.aitheab.com},https://${CMS_DOMAIN:-dev-cms.aitheab.com},https://dev.aitheap.com,https://dev-editor.aitheap.com,https://dev-cms.aitheap.com,http://localhost:3000,http://localhost:3001,http://localhost:3100
       DATABASE_URL: ${DATABASE_URL}
       DIRECT_URL: ${DIRECT_URL:-${DATABASE_URL}}
       REDIS_HOST: redis
@@ -101,8 +104,9 @@ services:
       FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-67a4787630b19cd108cc73fa722d2f4b}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-8948643700:AAGC8nWV5TQ-ETXX0-enzKaQ2esdwqM--6Y}
       TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-digital_invitation_bot}
-      THROTTLE_TTL: 60
-      THROTTLE_LIMIT: 120
+      THROTTLE_TTL: ${THROTTLE_TTL:-60}
+      THROTTLE_LIMIT: ${THROTTLE_LIMIT:-120}
+      THROTTLE_DISABLED: ${THROTTLE_DISABLED:-false}
     depends_on:
       postgres:
         condition: service_healthy
@@ -122,11 +126,14 @@ services:
   # ---------------------------------------------------------------------------
   frontend:
     build:
-      context: ../../implementation/frontend
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: implementation/frontend/Dockerfile
       args:
         NEXT_PUBLIC_APP_URL: https://${DOMAIN:-dev.aitheab.com}
         NEXT_PUBLIC_API_URL: https://${DOMAIN:-dev.aitheab.com}/api/v1
+        NEXT_PUBLIC_INVITATION_BUILDER_URL: ${INVITATION_BUILDER_URL:-https://dev-builder.aitheab.com}
+        NEXT_PUBLIC_INVITATION_EDITOR_URL: https://${EDITOR_DOMAIN:-dev-editor.aitheab.com}
+        NEXT_PUBLIC_TEMPLATE_STUDIO_URL: https://${EDITOR_DOMAIN:-dev-editor.aitheab.com}/templates
         NEXT_PUBLIC_MEDIA_URL: ${R2_PUBLIC_URL:-https://cdn.wecard.app}
         NEXT_PUBLIC_FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-28772806065713019}
         NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-digital_invitation_bot}
@@ -137,10 +144,14 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       NODE_ENV: production
+      APPLICATION_API_ORIGIN: http://backend:4000/api/v1
+      NEXT_PUBLIC_INVITATION_BUILDER_URL: ${INVITATION_BUILDER_URL:-https://dev-builder.aitheab.com}
       PORT: 3000
       HOSTNAME: "0.0.0.0"
       NEXT_PUBLIC_APP_URL: https://${DOMAIN:-dev.aitheab.com}
       NEXT_PUBLIC_API_URL: https://${DOMAIN:-dev.aitheab.com}/api/v1
+      NEXT_PUBLIC_INVITATION_EDITOR_URL: https://${EDITOR_DOMAIN:-dev-editor.aitheab.com}
+      NEXT_PUBLIC_TEMPLATE_STUDIO_URL: https://${EDITOR_DOMAIN:-dev-editor.aitheab.com}/templates
       NEXT_PUBLIC_MEDIA_URL: ${R2_PUBLIC_URL:-https://cdn.wecard.app}
       NEXT_PUBLIC_FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-28772806065713019}
       NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-digital_invitation_bot}
@@ -156,9 +167,147 @@ services:
       retries: 3
       start_period: 15s
 
-# -----------------------------------------------------------------------------
-# Isolated Bridge Network
-# -----------------------------------------------------------------------------
+  # ---------------------------------------------------------------------------
+  # Invitation Editor: Next.js 16 Visual Studio (Standalone)
+  # ---------------------------------------------------------------------------
+  editor:
+    build:
+      context: ../../implementation/invitation-editor
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_PORTAL_ORIGIN: https://${DOMAIN:-dev.aitheab.com}
+        NEXT_BASE_PATH: ""
+    image: wecard-editor:latest
+    container_name: wecard-editor
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: "0.0.0.0"
+      NEXT_PUBLIC_PORTAL_ORIGIN: https://${DOMAIN:-dev.aitheab.com}
+      NEXT_BASE_PATH: ""
+      BACKEND_ORIGIN: http://backend:4000
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - wecard-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # CMS Backend: Aitheap Content Studio API (SQLite / Media / Published Releases)
+  # ---------------------------------------------------------------------------
+  cms-backend:
+    build:
+      context: ../../aitheap-builder
+      dockerfile: backend/Dockerfile
+    image: aitheap-cms-backend:latest
+    container_name: aitheap-cms-backend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4100:4100"
+    environment:
+      NODE_ENV: production
+      HOST: "0.0.0.0"
+      PORT: 4100
+      BUILDER_DATABASE_PATH: /data/builder.sqlite
+      APPLICATION_DATABASE_PATH: /data/application.sqlite
+      BUILDER_LOGIN_PASSWORD: ${CMS_LOGIN_PASSWORD:-AitheabAdmin2026!}
+      BUILDER_ADMIN_TOKEN: ${CMS_ADMIN_TOKEN:-c137d40faef9500e4244a5c0be4267fbfbc102a560e24672972d351083478959}
+      BUILDER_FRONTEND_ORIGIN: https://${CMS_DOMAIN:-dev-cms.aitheab.com}
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_BUCKET: ${R2_BUCKET_NAME:-media}
+      R2_PUBLIC_URL: ${R2_PUBLIC_URL:-}
+      R2_UPLOAD_TRANSPORT: relay
+    volumes:
+      - cms_data:/data
+    networks:
+      - wecard-network
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # CMS Frontend: Next.js Content Studio / Admin & Visual Builder
+  # ---------------------------------------------------------------------------
+  cms-frontend:
+    build:
+      context: ../../aitheap-builder
+      dockerfile: frontend/Dockerfile
+    image: aitheap-cms-frontend:latest
+    container_name: aitheap-cms-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3100:3100"
+    environment:
+      NODE_ENV: production
+      PORT: 3100
+      HOSTNAME: "0.0.0.0"
+      APPLICATION_API_ORIGIN: http://backend:4000/api/v1
+      BACKEND_URL: http://cms-backend:4100/api
+      BUILDER_FRONTEND_ORIGIN: https://${CMS_DOMAIN:-dev-cms.aitheab.com}
+      BUILDER_ADMIN_TOKEN: ${CMS_ADMIN_TOKEN:-c137d40faef9500e4244a5c0be4267fbfbc102a560e24672972d351083478959}
+      BUILDER_LOGIN_PASSWORD: ${CMS_LOGIN_PASSWORD:-AitheabAdmin2026!}
+      BUILDER_SESSION_SECRET: ${CMS_SESSION_SECRET:-kT7bFXEq5u6eFRgiJ/ph5SRiUQy/32r5iBiLRnTaTl4=}
+    depends_on:
+      cms-backend:
+        condition: service_healthy
+    networks:
+      - wecard-network
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/admin').then(r => process.exit(r.status < 400 ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+  # ---------------------------------------------------------------------------
+  # Invitation Builder Studio
+  # ---------------------------------------------------------------------------
+  invitation-builder:
+    build:
+      context: ../..
+      dockerfile: implementation/invitation-builder/Dockerfile
+      args:
+        NEXT_PUBLIC_PORTAL_ORIGIN: https://${DOMAIN:-dev.aitheab.com}
+        NEXT_PUBLIC_INVITATION_EDITOR_URL: https://${EDITOR_DOMAIN:-dev-editor.aitheab.com}
+    image: aitheap-invitation-builder:latest
+    container_name: wecard-invitation-builder
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3003:3003"
+    environment:
+      NODE_ENV: production
+      PORT: 3003
+      HOSTNAME: "0.0.0.0"
+      BACKEND_ORIGIN: http://backend:4000
+      BUILDER_PUBLIC_ORIGIN: ${INVITATION_BUILDER_URL:-https://dev-builder.aitheab.com}
+      NEXT_PUBLIC_PORTAL_ORIGIN: https://${DOMAIN:-dev.aitheab.com}
+      NEXT_PUBLIC_INVITATION_EDITOR_URL: https://${EDITOR_DOMAIN:-dev-editor.aitheab.com}
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - wecard-network
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/').then(r => process.exit(r.status < 400 ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
 networks:
   wecard-network:
     driver: bridge
@@ -170,4 +319,6 @@ volumes:
   postgres_data:
     driver: local
   redis_data:
+    driver: local
+  cms_data:
     driver: local

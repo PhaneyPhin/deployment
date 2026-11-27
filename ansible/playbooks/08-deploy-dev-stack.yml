@@ -1,0 +1,98 @@
+---
+# Full dev application release. No CMS repair, seeds, migrations or infrastructure restarts.
+- name: Deploy complete Aitheap dev application stack
+  hosts: dev
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Synchronize only application source directories
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../../../{{ item }}/"
+        dest: "{{ app_dir }}/{{ item }}/"
+        delete: false
+        rsync_opts:
+          - --exclude=.git
+          - --exclude=.agents
+          - --exclude=.codex
+          - --exclude=node_modules
+          - --exclude=.next*
+          - --exclude=dist
+          - --exclude=.env*
+          - --exclude=*.sqlite*
+          - --exclude=backups
+          - --exclude=/data
+          - --exclude=*.log
+          - --exclude=gdde-site-*
+          - --exclude=site-output
+      loop:
+        - packages/invitation-page
+        - packages/page-builder-core
+        - implementation/backend
+        - implementation/frontend
+        - implementation/invitation-builder
+        - implementation/invitation-editor
+        - aitheap-builder/backend
+        - aitheap-builder/shared
+        - aitheap-builder/frontend
+    - name: Archive portal source before reconciling removed routes
+      ansible.builtin.shell: |
+        mkdir -p backups
+        chmod 700 backups
+        tar -czf backups/portal-source-$(date -u +%Y%m%dT%H%M%SZ).tar.gz implementation/frontend/src
+        chmod 600 backups/portal-source-*.tar.gz
+      args:
+        chdir: "{{ app_dir }}"
+    - name: Reconcile portal source including removed legacy routes
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../../../implementation/frontend/src/"
+        dest: "{{ app_dir }}/implementation/frontend/src/"
+        delete: true
+    - name: Update repository Docker build exclusions
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../.dockerignore"
+        dest: "{{ app_dir }}/.dockerignore"
+        mode: '0644'
+    - name: Back up database before releasing the application stack
+      ansible.builtin.shell: |
+        set -eu
+        mkdir -p backups
+        chmod 700 backups
+        docker compose -f {{ docker_compose_file }} exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backups/pre-dev-release-$(date -u +%Y%m%dT%H%M%SZ).sql
+        chmod 600 backups/pre-dev-release-*.sql
+      args:
+        chdir: "{{ app_dir }}"
+      changed_when: false
+    - name: Build active application services before replacing running containers
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env build backend frontend editor invitation-builder
+        chdir: "{{ app_dir }}"
+    - name: Replace applications without restarting databases or infrastructure
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env up -d --no-deps backend frontend editor invitation-builder
+        chdir: "{{ app_dir }}"
+    - name: Wait for the application API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:4000/api/v1/health
+        status_code: 200
+      register: api_health
+      until: api_health.status == 200
+      retries: 30
+      delay: 3
+    - name: Wait for all other application endpoints
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        status_code: [200, 301, 302, 307, 308]
+        follow_redirects: none
+      register: service_health
+      until: service_health.status in [200, 301, 302, 307, 308]
+      retries: 30
+      delay: 3
+      loop:
+        - http://127.0.0.1:3000/
+        - http://127.0.0.1:3001/
+        - http://127.0.0.1:3003/
+    - name: Report container health
+      ansible.builtin.command:
+        cmd: docker compose -f {{ docker_compose_file }} ps --format json
+        chdir: "{{ app_dir }}"
+      changed_when: false

@@ -1,6 +1,6 @@
 # =============================================================================
 # Ansible Vault Secrets Template for dev.aitheab.com
-# Droplet Public IP: 152.42.206.21 (Private IP: 10.104.0.2)
+# Droplet Public IP: 68.183.191.225 (Private IP: 10.104.0.2)
 # Copy this file to vault.yml and update values:
 #   cp deployment/ansible/inventory/group_vars/vault.example.yml deployment/ansible/inventory/group_vars/vault.yml
 # =============================================================================
@@ -48,6 +48,8 @@ vault_bakong_merchant_id: "WECARD_DIGITAL_INVITATION"
 vault_bakong_merchant_name: "WeCard Digital Invitation"
 vault_bakong_acquiring_bank: "ABA Bank"
 vault_bakong_webhook_secret: "CHANGE_ME_BAKONG_HMAC_SECRET"
+vault_bakong_api_base_url: "https://api-bakong.nbc.org.kh/v1"
+vault_bakong_api_token: "" # NBC-issued token; verification stays pending when absent
 
 # --- Cloudflare Origin CA Certificate & Private Key ---
 vault_ssl_certificate: ""

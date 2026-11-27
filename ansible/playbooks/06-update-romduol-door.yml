@@ -1,0 +1,24 @@
+---
+- name: Advance untouched Romduol catalog template to its Figma door edition
+  hosts: dev
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install guarded template version updater
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../implementation/backend/prisma/seed-romduol.js"
+        dest: "{{ app_dir }}/releases/seed-romduol-door.js"
+        mode: '0644'
+    - name: Publish new catalog version preserving existing invitations and studio edits
+      ansible.builtin.command:
+        cmd: >
+          docker compose -f {{ docker_compose_file }} --env-file {{ app_dir }}/.env
+          run --rm --no-deps
+          -v {{ app_dir }}/releases/seed-romduol-door.js:/app/implementation/backend/prisma/seed-romduol.js:ro
+          backend node prisma/seed-romduol.js
+        chdir: "{{ app_dir }}"
+      register: template_update
+      changed_when: "'\"updated\":true' in template_update.stdout"
+    - name: Report template version
+      ansible.builtin.debug:
+        var: template_update.stdout
